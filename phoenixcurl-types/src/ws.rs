@@ -8,6 +8,9 @@
 //! - Custom `MapAccess` visitors handle arbitrary JSON key ordering (including payload keys
 //!   arriving before `"channel"`, `"type"`, or `"messageType"`) without using `serde(flatten)`.
 
+// `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
+#![allow(clippy::mutable_key_type)]
+
 use std::{boxed::Box, collections::BTreeMap};
 
 #[cfg(feature = "serde")]
