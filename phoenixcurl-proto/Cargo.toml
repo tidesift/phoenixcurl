@@ -1,0 +1,28 @@
+[package]
+name = "phoenixcurl-proto"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/phoenixcurl-proto"
+description = "Transport-blind Sans-I/O protocol layer for Phoenix Perpetuals"
+keywords = ["phoenix", "solana", "dex", "sans-io", "protocol"]
+categories = ["api-bindings", "network-programming", "no-std"]
+
+[features]
+default = ["std"]
+alloc = ["phoenixcurl-types/alloc"]
+std = ["phoenixcurl-types/std"]
+serde = ["phoenixcurl-types/serde"]
+strict-serde = ["serde", "phoenixcurl-types/strict-serde"]
+
+[dependencies]
+phoenixcurl-types.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
