@@ -60,24 +60,37 @@ impl Decimal {
 
   /// Constructs a `Decimal` from a scaled signed integer (`unscaled * 10^-decimals`).
   ///
-  /// Returns `None` if `decimals > 28` or the value overflows 96-bit decimal precision.
+  /// Returns `None` if `decimals > 28`.
   #[inline]
   pub const fn from_scaled_i64(unscaled: i64, decimals: u8) -> Option<Self> {
-    match rust_decimal::Decimal::try_from_i128_with_scale(unscaled as i128, decimals as u32) {
-      Ok(value) => Some(Self(value)),
-      Err(_) => None,
+    if decimals > 28 {
+      return None;
     }
+    let abs = unscaled.unsigned_abs();
+    Some(Self(rust_decimal::Decimal::from_parts(
+      abs as u32,
+      (abs >> 32) as u32,
+      0,
+      unscaled < 0,
+      decimals as u32,
+    )))
   }
 
   /// Constructs a `Decimal` from a scaled unsigned integer (`unscaled * 10^-decimals`).
   ///
-  /// Returns `None` if `decimals > 28` or the value overflows 96-bit decimal precision.
+  /// Returns `None` if `decimals > 28`.
   #[inline]
   pub const fn from_scaled_u64(unscaled: u64, decimals: u8) -> Option<Self> {
-    match rust_decimal::Decimal::try_from_i128_with_scale(unscaled as i128, decimals as u32) {
-      Ok(value) => Some(Self(value)),
-      Err(_) => None,
+    if decimals > 28 {
+      return None;
     }
+    Some(Self(rust_decimal::Decimal::from_parts(
+      unscaled as u32,
+      (unscaled >> 32) as u32,
+      0,
+      false,
+      decimals as u32,
+    )))
   }
 
   /// Returns `true` if the value is zero.
