@@ -102,7 +102,7 @@ fn decimal_exact_precision_slots_and_timestamps() {
 
 #[test]
 fn utf8_bytes_and_thin_vec_core_layout() {
-  assert!(Utf8Bytes::INLINE_CAPACITY >= 14);
+  const { assert!(Utf8Bytes::INLINE_CAPACITY >= 14) };
   let empty = Utf8Bytes::new();
   assert!(empty.is_empty());
   assert_eq!(empty.len(), 0);
