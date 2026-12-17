@@ -11,7 +11,7 @@
 
 **Transport-blind Sans-I/O protocol core for Phoenix Perpetuals.**
 
-Typed REST operations, WebSocket state machines, and protocol/signing codecs — no sockets, no async runtime, no system clock.
+Typed Phoenix Eternal REST & Solana JSON-RPC operations, WebSocket session state machines, safe binary Solana account decoders, and zero-crypto JWT/transaction signing boundaries — no sockets, no async runtime, no system clock.
 
 </div>
 
@@ -19,10 +19,15 @@ Typed REST operations, WebSocket state machines, and protocol/signing codecs —
 
 ## What it is
 
-`phoenixcurl-proto` is the transport-blind Sans-I/O protocol layer for Phoenix Perpetuals. It owns no sockets,
-threads, async runtime, or system clock, allowing callers to drive the exact same protocol and
-signing logic across async/sync HTTP & WebSocket clients, WebAssembly, or deterministic offline
-tests.
+`phoenixcurl-proto` is the transport-blind Sans-I/O protocol layer for Phoenix Perpetuals
+(Phoenix Eternal on Solana). It owns no sockets, threads, async runtime, or system clock, allowing
+callers to drive the exact same REST, Solana JSON-RPC, WebSocket, and account-decoding logic
+across async/sync transports, WebAssembly, or deterministic offline tests.
+
+Cryptographic primitives (Ed25519 signing, SHA-256 discriminant hashing, and PDA off-curve
+derivation) are intentionally decoupled behind the `WalletChallengeSigner`, `TransactionSigner`,
+and `AccessTokenSource` boundaries so the protocol core carries zero cryptographic dependencies
+and `#![forbid(unsafe_code)]`.
 
 ## MSRV
 
