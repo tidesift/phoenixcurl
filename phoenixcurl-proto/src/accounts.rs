@@ -231,14 +231,14 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, AccountDecodeError> {
   if bytes.is_empty() {
     return Ok(Vec::new());
   }
-  if !bytes.len().is_multiple_of(4) {
+  let (chunks, remainder) = bytes.as_chunks::<4>();
+  if !remainder.is_empty() {
     return Err(AccountDecodeError::InvalidBase64);
   }
 
-  let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-  let chunks = bytes.chunks_exact(4);
+  let mut out = Vec::with_capacity(chunks.len() * 3);
   let total_chunks = chunks.len();
-  for (idx, chunk) in chunks.enumerate() {
+  for (idx, chunk) in chunks.iter().enumerate() {
     let is_last = idx + 1 == total_chunks;
     let a = decode_char(chunk[0]);
     let b = decode_char(chunk[1]);
