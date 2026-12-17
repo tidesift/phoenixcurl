@@ -9,6 +9,10 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Changed
+
+- Migrate `phoenixcurl-proto` onto `tidecurl-utils = "0.0.1"` (`uri` and `base64` features): adopt `ValidatedEndpoint` / `EndpointUrlError`, `HttpMethod`, `CONTENT_TYPE_JSON`, `EncodedBody`, `QueryBuilder`, `HttpStatusError`, `JsonError`, `JsonCodec`, `SerdeJson`, `DefaultJsonCodec`, `SlidingWindowBudget`, `parse_retry_after_secs`, SIMD `base64::decode`, `L2Book`, `HeartbeatTracker`, `SequenceTracker`, and `SubscriptionSet`, removing duplicated protocol plumbing and the direct `serde_json` runtime dependency from `phoenixcurl-proto`.
+
 ### Added
 
 - Initialize the three-crate `phoenixcurl` workspace (`phoenixcurl-types`, `phoenixcurl-proto`, `phoenixcurl`) and CI workflows.

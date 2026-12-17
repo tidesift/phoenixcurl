@@ -1,23 +1,23 @@
 //! Deterministic L2 order book state maintained from Phoenix Eternal REST snapshots and WebSocket
-//! `l2Book`, `orderbook`, and `exchange` delta frames.
+//! `l2Book`, `orderbook`, and `exchange` delta frames, backed by `tidecurl_utils::L2Book`.
 
-use std::{collections::BTreeMap, vec::Vec};
+use std::vec::Vec;
 
 use phoenixcurl_types::{
   Decimal, MarketSymbol, SlotU64, TimestampSec,
   rest::market::{OrderbookLevel, OrderbookSnapshot},
   ws::{WsExchangeDelta, WsL2BookMessage, WsOrderbookMessage},
 };
+use tidecurl_utils::L2Book;
 
 /// In-memory L2 order book for a single Phoenix Eternal perpetual market.
 ///
-/// Uses `BTreeMap<Decimal, Decimal>` so bid/ask iteration order is deterministic across `no_std +
-/// alloc`, `std`, and `wasm32` targets without depending on `HashMap`.
+/// Uses `tidecurl_utils::L2Book<Decimal, Decimal>` so bid/ask iteration order is deterministic
+/// across `no_std + alloc`, `std`, and `wasm32` targets without depending on `HashMap`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L2BookState {
   symbol: MarketSymbol,
-  bids: BTreeMap<Decimal, Decimal>,
-  asks: BTreeMap<Decimal, Decimal>,
+  book: L2Book<Decimal, Decimal>,
   last_slot: SlotU64,
   last_slot_index: u64,
   last_timestamp: Option<TimestampSec>,
@@ -30,8 +30,7 @@ impl L2BookState {
   pub fn new(symbol: impl Into<MarketSymbol>) -> Self {
     Self {
       symbol: symbol.into(),
-      bids: BTreeMap::new(),
-      asks: BTreeMap::new(),
+      book: L2Book::new(),
       last_slot: SlotU64::ZERO,
       last_slot_index: 0,
       last_timestamp: None,
@@ -71,8 +70,7 @@ impl L2BookState {
 
   /// Clears all price levels and resets slot/snapshot metadata.
   pub fn clear(&mut self) {
-    self.bids.clear();
-    self.asks.clear();
+    self.book.clear();
     self.last_slot = SlotU64::ZERO;
     self.last_slot_index = 0;
     self.last_timestamp = None;
@@ -86,10 +84,11 @@ impl L2BookState {
     if snapshot.symbol() != &self.symbol {
       return false;
     }
-    self.bids.clear();
-    self.asks.clear();
-    insert_levels(&mut self.bids, snapshot.bids());
-    insert_levels(&mut self.asks, snapshot.asks());
+    self.book.replace_snapshot(
+      snapshot.bids().iter().map(|l| (l.price(), l.size())),
+      snapshot.asks().iter().map(|l| (l.price(), l.size())),
+      Decimal::is_positive,
+    );
     self.last_slot = snapshot.slot();
     self.last_slot_index = 0;
     self.has_snapshot = true;
@@ -108,10 +107,11 @@ impl L2BookState {
     {
       return false;
     }
-    self.bids.clear();
-    self.asks.clear();
-    insert_levels(&mut self.bids, msg.bids());
-    insert_levels(&mut self.asks, msg.asks());
+    self.book.replace_snapshot(
+      msg.bids().iter().map(|l| (l.price(), l.size())),
+      msg.asks().iter().map(|l| (l.price(), l.size())),
+      Decimal::is_positive,
+    );
     self.last_slot = msg.slot();
     self.last_slot_index = msg.slot_index();
     self.last_timestamp = Some(msg.timestamp());
@@ -130,10 +130,11 @@ impl L2BookState {
     if self.has_snapshot && (msg.slot(), idx) < (self.last_slot, self.last_slot_index) {
       return false;
     }
-    self.bids.clear();
-    self.asks.clear();
-    insert_levels(&mut self.bids, msg.bids());
-    insert_levels(&mut self.asks, msg.asks());
+    self.book.replace_snapshot(
+      msg.bids().iter().map(|l| (l.price(), l.size())),
+      msg.asks().iter().map(|l| (l.price(), l.size())),
+      Decimal::is_positive,
+    );
     self.last_slot = msg.slot();
     self.last_slot_index = idx;
     if let Some(ts) = msg.timestamp() {
@@ -154,8 +155,11 @@ impl L2BookState {
     if market != &self.symbol {
       return false;
     }
-    apply_level_deltas(&mut self.bids, delta.bids());
-    apply_level_deltas(&mut self.asks, delta.asks());
+    self.book.apply_deltas(
+      delta.bids().iter().map(|l| (l.price(), l.size())),
+      delta.asks().iter().map(|l| (l.price(), l.size())),
+      Decimal::is_positive,
+    );
     self.last_slot = delta.slot();
     self.last_slot_index = delta.slot_index();
     self.has_snapshot = true;
@@ -166,9 +170,8 @@ impl L2BookState {
   #[inline]
   pub fn best_bid(&self) -> Option<OrderbookLevel> {
     self
-      .bids
-      .iter()
-      .next_back()
+      .book
+      .best_bid()
       .map(|(&price, &size)| OrderbookLevel::new(price, size))
   }
 
@@ -176,9 +179,8 @@ impl L2BookState {
   #[inline]
   pub fn best_ask(&self) -> Option<OrderbookLevel> {
     self
-      .asks
-      .iter()
-      .next()
+      .book
+      .best_ask()
       .map(|(&price, &size)| OrderbookLevel::new(price, size))
   }
 
@@ -200,51 +202,32 @@ impl L2BookState {
   /// Returns up to `depth` bid levels ordered best (highest) first.
   pub fn top_bids(&self, depth: usize) -> Vec<OrderbookLevel> {
     self
-      .bids
-      .iter()
-      .rev()
-      .take(depth)
-      .map(|(&price, &size)| OrderbookLevel::new(price, size))
+      .book
+      .top_bids(depth)
+      .into_iter()
+      .map(|(price, size)| OrderbookLevel::new(price, size))
       .collect()
   }
 
   /// Returns up to `depth` ask levels ordered best (lowest) first.
   pub fn top_asks(&self, depth: usize) -> Vec<OrderbookLevel> {
     self
-      .asks
-      .iter()
-      .take(depth)
-      .map(|(&price, &size)| OrderbookLevel::new(price, size))
+      .book
+      .top_asks(depth)
+      .into_iter()
+      .map(|(price, size)| OrderbookLevel::new(price, size))
       .collect()
   }
 
   /// Returns the number of active bid price levels.
   #[inline]
   pub fn bid_levels(&self) -> usize {
-    self.bids.len()
+    self.book.bid_levels()
   }
 
   /// Returns the number of active ask price levels.
   #[inline]
   pub fn ask_levels(&self) -> usize {
-    self.asks.len()
-  }
-}
-
-fn insert_levels(book: &mut BTreeMap<Decimal, Decimal>, levels: &[OrderbookLevel]) {
-  for level in levels {
-    if level.size().is_positive() {
-      book.insert(level.price(), level.size());
-    }
-  }
-}
-
-fn apply_level_deltas(book: &mut BTreeMap<Decimal, Decimal>, levels: &[OrderbookLevel]) {
-  for level in levels {
-    if level.size().is_positive() {
-      book.insert(level.price(), level.size());
-    } else {
-      book.remove(&level.price());
-    }
+    self.book.ask_levels()
   }
 }

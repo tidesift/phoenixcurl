@@ -1,5 +1,5 @@
 //! Safe `#![forbid(unsafe_code)]` little-endian Solana account binary decoders, compact-u16
-//! shortvec codecs, and pure-Rust Base64 account payload decoding.
+//! shortvec codecs, and SIMD-accelerated Base64 account payload decoding via `tidecurl_utils`.
 //!
 //! Instead of `bytemuck` transmuting or `#[repr(C)]` pointer casts, every account decoder reads
 //! fields explicitly through [`BinaryCursor`] after verifying the leading 8-byte Anchor account
@@ -212,68 +212,13 @@ pub fn encode_compact_u16(mut value: u16, out: &mut Vec<u8>) {
 }
 
 /// Decodes a standard RFC 4648 Base64 string (such as Solana `getAccountInfo` `["<data>", "base64"]`)
-/// into raw bytes without external dependencies or `unsafe` code.
+/// into raw bytes using `tidecurl_utils::base64` (SIMD-accelerated when supported).
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+#[inline]
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, AccountDecodeError> {
-  const fn decode_char(b: u8) -> u8 {
-    match b {
-      b'A'..=b'Z' => b - b'A',
-      b'a'..=b'z' => b - b'a' + 26,
-      b'0'..=b'9' => b - b'0' + 52,
-      b'+' => 62,
-      b'/' => 63,
-      _ => 0xFF,
-    }
-  }
-
-  let bytes = input.as_bytes();
-  if bytes.is_empty() {
-    return Ok(Vec::new());
-  }
-  let (chunks, remainder) = bytes.as_chunks::<4>();
-  if !remainder.is_empty() {
-    return Err(AccountDecodeError::InvalidBase64);
-  }
-
-  let mut out = Vec::with_capacity(chunks.len() * 3);
-  let total_chunks = chunks.len();
-  for (idx, chunk) in chunks.iter().enumerate() {
-    let is_last = idx + 1 == total_chunks;
-    let a = decode_char(chunk[0]);
-    let b = decode_char(chunk[1]);
-    if a == 0xFF || b == 0xFF {
-      return Err(AccountDecodeError::InvalidBase64);
-    }
-
-    if chunk[2] == b'=' {
-      if !is_last || chunk[3] != b'=' || (b & 0x0F) != 0 {
-        return Err(AccountDecodeError::InvalidBase64);
-      }
-      out.push((a << 2) | (b >> 4));
-      break;
-    }
-    let c = decode_char(chunk[2]);
-    if c == 0xFF {
-      return Err(AccountDecodeError::InvalidBase64);
-    }
-    if chunk[3] == b'=' {
-      if !is_last || (c & 0x03) != 0 {
-        return Err(AccountDecodeError::InvalidBase64);
-      }
-      out.push((a << 2) | (b >> 4));
-      out.push((b << 4) | (c >> 2));
-      break;
-    }
-    let d = decode_char(chunk[3]);
-    if d == 0xFF {
-      return Err(AccountDecodeError::InvalidBase64);
-    }
-    out.push((a << 2) | (b >> 4));
-    out.push((b << 4) | (c >> 2));
-    out.push((c << 6) | d);
-  }
-  Ok(out)
+  tidecurl_utils::base64::decode(tidecurl_utils::base64::Base64Alphabet::Standard, input)
+    .map_err(|_| AccountDecodeError::InvalidBase64)
 }
 
 /// Decodes a Phoenix Eternal [`GlobalConfiguration`] account header after verifying its

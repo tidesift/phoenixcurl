@@ -113,8 +113,8 @@ mod alloc_tests {
   use std::{format, vec::Vec};
 
   use crate::{
-    AccountDecodeError, AuthError, BearerToken, EndpointOptions, EndpointSurface, Endpoints,
-    InvalidEndpointUrlReason, Network, PhoenixResponseHeaders, RateLimitBudget, RateLimitConfig,
+    AccountDecodeError, AuthError, BearerToken, EndpointOptions, EndpointSurface, EndpointUrlError,
+    Endpoints, Network, PhoenixResponseHeaders, RateLimitBudget, RateLimitConfig,
     accounts::BinaryCursor, decode_base64, encode_compact_u16, read_compact_u16,
   };
 
@@ -159,20 +159,56 @@ mod alloc_tests {
 
     let custom = EndpointOptions::official(Network::Beta)
       .with_rest_base_url("https://beta.phoenix.trade/")
+      .with_ws_url("wss://beta.phoenix.trade/v1/ws?token=xyz")
       .with_solana_rpc_url("https://rpc.example.com/?api-key=abc")
+      .with_solana_ws_url("wss://rpc.example.com/?api-key=abc")
       .resolve()
       .unwrap();
+    assert_eq!(custom.network(), Network::Beta);
+    assert_eq!(custom.program_ids(), Network::Beta.program_ids());
     assert_eq!(custom.rest_base_url(), "https://beta.phoenix.trade");
+    assert_eq!(
+      custom.rest_endpoint().as_str(),
+      "https://beta.phoenix.trade"
+    );
+    assert_eq!(custom.ws_url(), "wss://beta.phoenix.trade/v1/ws?token=xyz");
+    assert_eq!(
+      custom.ws_endpoint().as_str(),
+      "wss://beta.phoenix.trade/v1/ws?token=xyz"
+    );
     assert_eq!(
       custom.solana_rpc_url(),
       "https://rpc.example.com/?api-key=abc"
     );
+    assert_eq!(
+      custom.solana_rpc_endpoint().as_str(),
+      "https://rpc.example.com/?api-key=abc"
+    );
+    assert_eq!(custom.solana_ws_url(), "wss://rpc.example.com/?api-key=abc");
+    assert_eq!(
+      custom.solana_ws_endpoint().as_str(),
+      "wss://rpc.example.com/?api-key=abc"
+    );
+    // ValidatedEndpoint redacts host, path, and query in Debug output.
+    assert!(!format!("{custom:?}").contains("api-key=abc"));
 
     let bad = EndpointOptions::default()
       .with_ws_url("https://not-ws.example.com")
       .resolve()
       .unwrap_err();
-    assert_eq!(bad.reason(), InvalidEndpointUrlReason::InvalidScheme);
+    assert_eq!(bad.reason(), EndpointUrlError::UnsupportedScheme);
+
+    let bad_query = EndpointOptions::default()
+      .with_rest_base_url("https://perp-api.phoenix.trade/?x=1")
+      .resolve()
+      .unwrap_err();
+    assert_eq!(bad_query.reason(), EndpointUrlError::QueryNotAllowed);
+
+    let bad_fragment = EndpointOptions::default()
+      .with_solana_rpc_url("https://rpc.example.com/#frag")
+      .resolve()
+      .unwrap_err();
+    assert_eq!(bad_fragment.reason(), EndpointUrlError::FragmentNotAllowed);
   }
 
   #[test]
@@ -183,11 +219,13 @@ mod alloc_tests {
     assert_eq!(hdrs.retry_after(), Some(Duration::from_secs(4)));
 
     let mut budget = RateLimitBudget::new(RateLimitConfig::new(5, 60_000));
+    assert_eq!(budget.config(), RateLimitConfig::new(5, 60_000));
     budget.try_acquire(1_000, 3).unwrap();
     assert_eq!(budget.remaining(1_000), 2);
     budget.apply_response_headers(1_000, &hdrs);
     assert_eq!(budget.remaining(1_000), 0);
     assert_eq!(budget.retry_after(1_000, 1), Some(Duration::from_secs(4)));
+    budget.prune(5_000);
     assert_eq!(budget.remaining(5_000), 2);
   }
 }
@@ -573,7 +611,7 @@ mod serde_tests {
     let resub_frames = session.drain_outbound();
     assert_eq!(resub_frames.len(), 2);
 
-    // L2BookState snapshot + WS update + delta.
+    // L2BookState snapshot + WS update + delta + top levels.
     let mut book = L2BookState::new("SOL");
     let snap: OrderbookSnapshot = crate::http::JsonCodec::decode_slice(
       &codec,
@@ -581,6 +619,10 @@ mod serde_tests {
     )
     .unwrap();
     assert!(book.apply_rest_snapshot(&snap));
+    assert_eq!(book.bid_levels(), 2);
+    assert_eq!(book.ask_levels(), 2);
+    assert_eq!(book.top_bids(1).len(), 1);
+    assert_eq!(book.top_asks(1).len(), 1);
     assert_eq!(
       book.best_bid().unwrap().price(),
       Decimal::from_str("180.0").unwrap()
@@ -615,5 +657,44 @@ mod serde_tests {
       book.last_timestamp(),
       Some(TimestampSec::new(1_790_000_000))
     );
+
+    let WsEvent::Message(delta_msg) = &ok_delta[0] else {
+      panic!("expected exchange delta message");
+    };
+    let ex = delta_msg.try_unwrap_exchange_ref().unwrap();
+    let delta = ex.try_unwrap_delta_ref().unwrap();
+    assert!(book.apply_exchange_delta(delta.as_ref()));
+    assert_eq!(
+      book.best_bid().unwrap().price(),
+      Decimal::from_str("180.5").unwrap()
+    );
+    book.clear();
+    assert_eq!(book.bid_levels(), 0);
+    assert_eq!(book.ask_levels(), 0);
+
+    // Unsubscribe + heartbeat idle ping/pong/timeout + disconnect replay.
+    assert!(session.unsubscribe(&codec, &l2_sub).unwrap());
+    assert!(!session.unsubscribe(&codec, &l2_sub).unwrap());
+    assert_eq!(session.drain_outbound().len(), 1);
+    let _ = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"subscriptionStatus","status":"unsubscribed","subscription":{"channel":"l2Book","coin":"SOL"}}"#,
+        1_450,
+      )
+      .unwrap();
+    assert!(session.confirmed_subscriptions().is_empty());
+
+    session.tick(1_500);
+    assert!(session.pop_outbound().is_none());
+    session.tick(21_450);
+    assert_eq!(session.pop_outbound(), Some(WsOutbound::SendPing(vec![])));
+    session.on_pong(21_500);
+    session.tick(41_500);
+    assert_eq!(session.pop_outbound(), Some(WsOutbound::SendPing(vec![])));
+    session.tick(51_500);
+    assert_eq!(session.pop_outbound(), Some(WsOutbound::Reconnect));
+    assert!(session.on_disconnected().is_disconnected());
+    assert_eq!(session.desired_subscriptions().len(), 1);
   }
 }

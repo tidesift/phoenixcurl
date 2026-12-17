@@ -35,7 +35,7 @@ pub const RETRY_AFTER_HEADER: &str = "retry-after";
 pub const CONTENT_TYPE_HEADER: &str = "content-type";
 
 /// JSON media type used for Phoenix Eternal REST and Solana JSON-RPC requests.
-pub const CONTENT_TYPE_JSON: &str = "application/json";
+pub const CONTENT_TYPE_JSON: &str = tidecurl_utils::CONTENT_TYPE_JSON;
 
 /// Grace period in seconds during which a previously issued JWT access token remains valid after
 /// refresh token rotation (`30` seconds).
@@ -118,22 +118,7 @@ impl Network {
   }
 }
 
-/// HTTP methods used by Phoenix Eternal REST and Solana JSON-RPC operations.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(
-  view = copy,
-  as_str(attrs(inline), doc = "Returns the uppercase HTTP verb (`\"GET\"` or `\"POST\"`)."),
-  display,
-  is(attrs(inline)),
-)]
-pub enum HttpMethod {
-  /// HTTP `GET`.
-  #[view(str = "GET")]
-  Get,
-  /// HTTP `POST`.
-  #[view(str = "POST")]
-  Post,
-}
+pub use tidecurl_utils::HttpMethod;
 
 /// Logical HTTP endpoint surface targeted by an `EncodedRequest`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, View)]

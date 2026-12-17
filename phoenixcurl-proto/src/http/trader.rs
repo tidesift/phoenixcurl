@@ -129,7 +129,7 @@ impl HttpOperation for GetTraderState {
     let path = encode_path_with_segment("/v1/trader/state/", &key);
     let mut qb = QueryBuilder::new();
     if let Some(idx) = self.trader_pda_index {
-      qb.push_u8("traderPdaIndex", idx.get());
+      qb.push_u16("traderPdaIndex", u16::from(idx.get()));
     }
     Ok(EncodedRequest::new(
       Self::SURFACE,
@@ -177,7 +177,7 @@ impl HttpOperation for GetTraderTwap {
     let path = encode_path_with_middle_segment("/v1/trader/", &key, "/twap");
     let mut qb = QueryBuilder::new();
     if let Some(idx) = self.trader_pda_index {
-      qb.push_u8("traderPdaIndex", idx.get());
+      qb.push_u16("traderPdaIndex", u16::from(idx.get()));
     }
     Ok(EncodedRequest::new(
       Self::SURFACE,

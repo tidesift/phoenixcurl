@@ -13,37 +13,40 @@ categories = ["api-bindings", "network-programming", "no-std"]
 [features]
 default = ["std"]
 alloc = [
-  "dep:serde_json",
   "packvec/alloc",
   "phoenixcurl-types/alloc",
   "serde?/alloc",
-  "serde_json?/alloc",
+  "tidecurl-utils/alloc",
   "vitrina/alloc",
 ]
 std = [
-  "dep:serde_json",
   "packvec/std",
   "phoenixcurl-types/std",
   "serde?/std",
-  "serde_json?/std",
   "thiserror/std",
+  "tidecurl-utils/std",
   "vitrina/std",
 ]
 serde = [
   "dep:serde",
   "packvec/serde",
   "phoenixcurl-types/serde",
+  "tidecurl-utils/serde",
 ]
-strict-serde = ["serde", "phoenixcurl-types/strict-serde"]
+strict-serde = [
+  "serde",
+  "phoenixcurl-types/strict-serde",
+  "tidecurl-utils/strict-serde",
+]
 
 [dependencies]
 packvec.workspace = true
 phoenixcurl-types.workspace = true
 thiserror.workspace = true
+tidecurl-utils = { workspace = true, features = ["uri", "base64"] }
 vitrina.workspace = true
 
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["std"] }

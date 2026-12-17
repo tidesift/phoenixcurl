@@ -1,86 +1,21 @@
 //! Pluggable JSON codec seam, Phoenix Eternal REST response decoders, and Solana JSON-RPC 2.0
-//! envelope decoding.
-
-#[cfg(feature = "serde")]
-use std::vec::Vec;
+//! envelope decoding built on `tidecurl_utils`.
 
 #[cfg(feature = "serde")]
 use phoenixcurl_types::{ApiError, Empty, rpc::JsonRpcResponse};
 #[cfg(feature = "serde")]
-use serde::{Serialize, de::DeserializeOwned};
-
+use serde::de::DeserializeOwned;
 #[cfg(feature = "serde")]
-use crate::error::{ApiErrorResponse, DecodeError, EncodeError, HttpStatusError, JsonError};
-
-/// Pluggable JSON serialization / deserialization seam used across `phoenixcurl-proto`.
+use tidecurl_utils::http::{is_success_status, trim_ascii_whitespace};
 #[cfg(feature = "serde")]
 #[cfg_attr(
   docsrs,
   doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
 )]
-pub trait JsonCodec {
-  /// Encodes `value` into compact UTF-8 JSON bytes.
-  fn encode_vec<T: Serialize + ?Sized>(&self, value: &T) -> Result<Vec<u8>, EncodeError>;
-
-  /// Decodes a value of type `T` from UTF-8 JSON bytes.
-  fn decode_slice<T: DeserializeOwned>(&self, bytes: &[u8]) -> Result<T, DecodeError>;
-}
-
-/// Default [`JsonCodec`] backed by `serde_json` (`no_std + alloc` and `std` compatible).
-#[cfg(feature = "serde")]
-#[cfg_attr(
-  docsrs,
-  doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
-)]
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
-pub struct SerdeJson;
+pub use tidecurl_utils::{DefaultJsonCodec, JsonCodec, SerdeJson};
 
 #[cfg(feature = "serde")]
-impl JsonCodec for SerdeJson {
-  #[inline]
-  fn encode_vec<T: Serialize + ?Sized>(&self, value: &T) -> Result<Vec<u8>, EncodeError> {
-    serde_json::to_vec(value).map_err(|err| EncodeError::Json(JsonError::from(err)))
-  }
-
-  #[inline]
-  fn decode_slice<T: DeserializeOwned>(&self, bytes: &[u8]) -> Result<T, DecodeError> {
-    serde_json::from_slice(bytes).map_err(|err| DecodeError::Json(JsonError::from(err)))
-  }
-}
-
-/// Crate-wide default [`JsonCodec`] alias.
-#[cfg(feature = "serde")]
-#[cfg_attr(
-  docsrs,
-  doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
-)]
-pub type DefaultJsonCodec = SerdeJson;
-
-#[cfg(feature = "serde")]
-#[inline]
-const fn is_success_status(status: u16) -> bool {
-  status >= 200 && status < 300
-}
-
-#[cfg(feature = "serde")]
-#[inline]
-fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
-  while let Some((&first, rest)) = bytes.split_first() {
-    if first.is_ascii_whitespace() {
-      bytes = rest;
-    } else {
-      break;
-    }
-  }
-  while let Some((&last, rest)) = bytes.split_last() {
-    if last.is_ascii_whitespace() {
-      bytes = rest;
-    } else {
-      break;
-    }
-  }
-  bytes
-}
+use crate::error::{ApiErrorResponse, DecodeError, HttpStatusError};
 
 #[cfg(feature = "serde")]
 fn decode_non_2xx_error<C: JsonCodec>(codec: &C, status: u16, body: &[u8]) -> DecodeError {
@@ -112,7 +47,7 @@ pub fn decode_phoenix_response<C: JsonCodec, T: DeserializeOwned>(
   if !is_success_status(status) {
     return Err(decode_non_2xx_error(codec, status, body));
   }
-  codec.decode_slice(body)
+  codec.decode_slice(body).map_err(DecodeError::from)
 }
 
 /// Decodes a void Phoenix Eternal REST response (such as `204 No Content` on `POST /v1/auth/logout`
@@ -134,7 +69,7 @@ pub fn decode_phoenix_empty<C: JsonCodec>(
   if trimmed.is_empty() {
     return Ok(Empty);
   }
-  codec.decode_slice(trimmed)
+  codec.decode_slice(trimmed).map_err(DecodeError::from)
 }
 
 /// Decodes a Solana JSON-RPC 2.0 HTTP response envelope into `Result<T, DecodeError>`.
