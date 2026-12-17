@@ -18,11 +18,13 @@ use phoenixcurl_types::{
   Pubkey, Signature, Utf8Bytes,
   rest::auth::{AuthSession, RefreshTokenRequest},
 };
+use vitrina::View;
 
 use crate::{error::AuthError, network::JWT_REFRESH_GRACE_WINDOW_SECS};
 
 /// Validated Bearer JWT access token with redacted `Debug` output.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, View)]
+#[view(skip)]
 pub struct BearerToken {
   value: Utf8Bytes,
 }

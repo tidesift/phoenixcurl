@@ -13,7 +13,9 @@
 use std::{boxed::Box, collections::VecDeque, string::String, vec::Vec};
 
 #[cfg(feature = "serde")]
-use phoenixcurl_types::ws::{WsClientMessage, WsExchangeMessage, WsSubscriptionStatusKind};
+use phoenixcurl_types::WsSubscriptionStatusKind;
+#[cfg(feature = "serde")]
+use phoenixcurl_types::ws::{WsClientMessage, WsExchangeMessage};
 use phoenixcurl_types::{
   ClientId, SlotU64,
   ws::{WsErrorMessage, WsServerMessage, WsSubscription, WsSubscriptionStatusMessage},
