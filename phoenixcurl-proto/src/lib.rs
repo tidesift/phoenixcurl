@@ -18,19 +18,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Pure Phoenix Perpetuals wire data models.
 pub use phoenixcurl_types as types;
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[inline]
-pub(crate) fn utf8_from_string(s: std::string::String) -> phoenixcurl_types::Utf8Bytes {
-  #[cfg(target_has_atomic = "ptr")]
-  {
-    phoenixcurl_types::Utf8Bytes::from(s)
-  }
-  #[cfg(not(target_has_atomic = "ptr"))]
-  {
-    phoenixcurl_types::Utf8Bytes::copy_from_str(s.as_str())
-  }
-}
-
 /// Safe `#![forbid(unsafe_code)]` little-endian Solana account binary decoders, compact-u16
 /// shortvec codecs, and Base64 decoding helpers.
 pub mod accounts;
@@ -73,7 +60,7 @@ pub use auth::{
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-pub use endpoints::{EndpointOptions, Endpoints};
+pub use endpoints::{EndpointOptions, Endpoints, ValidatedEndpoint};
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,
@@ -81,8 +68,8 @@ pub use endpoints::{EndpointOptions, Endpoints};
 )]
 pub use error::JsonError;
 pub use error::{
-  AccountDecodeError, AuthError, DecodeError, EncodeError, EndpointConfigError, EndpointUrlField,
-  InvalidEndpointUrlReason, WsProtocolError,
+  AccountDecodeError, AuthError, DecodeError, EncodeError, EndpointConfigError, EndpointUrlError,
+  EndpointUrlField, WsProtocolError,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]

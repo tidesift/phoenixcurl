@@ -7,50 +7,17 @@ use std::boxed::Box;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use phoenixcurl_types::{ApiError, JsonRpcError, Utf8Bytes};
 use thiserror::Error;
-use vitrina::View;
-
+pub use tidecurl_utils::EndpointUrlError;
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::utf8_from_string;
-
-/// Opaque JSON serialization or deserialization error wrapper.
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use tidecurl_utils::HttpStatusError;
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 #[cfg_attr(
   docsrs,
   doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
 )]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
-#[error("{message}")]
-pub struct JsonError {
-  message: Utf8Bytes,
-}
-
-#[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
-impl JsonError {
-  /// Creates a [`JsonError`] from a descriptive message.
-  #[inline]
-  pub fn new(message: impl Into<Utf8Bytes>) -> Self {
-    Self {
-      message: message.into(),
-    }
-  }
-
-  /// Returns the underlying diagnostic message.
-  #[inline]
-  pub fn message(&self) -> &str {
-    self.message.as_str()
-  }
-}
-
-#[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
-impl From<serde_json::Error> for JsonError {
-  #[inline]
-  fn from(err: serde_json::Error) -> Self {
-    use std::string::ToString as _;
-    Self {
-      message: utf8_from_string(err.to_string()),
-    }
-  }
-}
+pub use tidecurl_utils::JsonError;
+use vitrina::View;
 
 /// Error returned while decoding raw on-chain Solana account bytes or Base64 account payloads.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Error, View)]
@@ -93,65 +60,12 @@ pub enum EncodeError {
     doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
   )]
   #[error("json encode error: {0}")]
-  Json(JsonError),
+  Json(#[from] JsonError),
   /// Path, query, or RPC parameter failed local validation.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   #[error("invalid request parameter: {0}")]
   InvalidParameter(Utf8Bytes),
-}
-
-/// Non-2xx HTTP response whose body could not be decoded as a structured Phoenix `ApiError`.
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Error, View)]
-#[error("HTTP {status}: {body}")]
-#[view(get(attrs(inline)))]
-pub struct HttpStatusError {
-  /// Raw HTTP status code.
-  #[view(get(const))]
-  status: u16,
-  /// Truncated UTF-8 preview of the raw response body.
-  body: Utf8Bytes,
-}
-
-#[cfg(any(feature = "std", feature = "alloc"))]
-impl HttpStatusError {
-  /// Maximum preview byte length preserved from raw error response bodies (`1024` bytes).
-  pub const MAX_BODY_PREVIEW_BYTES: usize = 1024;
-
-  /// Creates an [`HttpStatusError`] from an HTTP status code and raw response body bytes.
-  #[inline]
-  pub fn from_bytes(status: u16, bytes: &[u8]) -> Self {
-    let preview = match core::str::from_utf8(bytes) {
-      Ok(s) => truncate_utf8(s, Self::MAX_BODY_PREVIEW_BYTES),
-      Err(_) => {
-        let len = bytes.len().min(Self::MAX_BODY_PREVIEW_BYTES);
-        let lossy = std::string::String::from_utf8_lossy(&bytes[..len]);
-        return Self {
-          status,
-          body: utf8_from_string(lossy.into_owned()),
-        };
-      }
-    };
-    Self {
-      status,
-      body: Utf8Bytes::copy_from_str(preview),
-    }
-  }
-}
-
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[inline]
-fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-  if s.len() <= max_bytes {
-    return s;
-  }
-  let mut idx = max_bytes;
-  while idx > 0 && !s.is_char_boundary(idx) {
-    idx -= 1;
-  }
-  &s[..idx]
 }
 
 /// Structured Phoenix Eternal API error envelope paired with its HTTP status code.
@@ -205,7 +119,7 @@ pub enum DecodeError {
     doc(cfg(all(feature = "serde", any(feature = "std", feature = "alloc"))))
   )]
   #[error("json decode error: {0}")]
-  Json(JsonError),
+  Json(#[from] JsonError),
   /// Non-2xx Phoenix REST response carrying a structured `ApiError`.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
@@ -220,7 +134,7 @@ pub enum DecodeError {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   #[error("{0}")]
-  HttpStatus(HttpStatusError),
+  HttpStatus(#[from] HttpStatusError),
   /// Raw binary Solana account decoding failed.
   #[error("account decode error: {0}")]
   Account(#[from] AccountDecodeError),
@@ -339,27 +253,6 @@ pub enum EndpointUrlField {
   SolanaWs,
 }
 
-/// Specific reason an endpoint URL override was rejected.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Error, View)]
-#[view(view = copy, is(attrs(inline)))]
-pub enum InvalidEndpointUrlReason {
-  /// URL was empty after trimming.
-  #[error("URL must not be empty")]
-  Empty,
-  /// URL scheme did not match the expected transport (`http://`/`https://` or `ws://`/`wss://`).
-  #[error("unsupported URL scheme")]
-  InvalidScheme,
-  /// URL contained whitespace or ASCII control characters.
-  #[error("URL must not contain whitespace or control characters")]
-  InvalidCharacters,
-  /// URL contained an unexpected query string or fragment.
-  #[error("URL must not contain unexpected query or fragment")]
-  UnexpectedQueryOrFragment,
-  /// URL lacked a non-empty host authority.
-  #[error("URL must include a non-empty host")]
-  MissingHost,
-}
-
 /// Validation error returned when resolving `EndpointOptions`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Error, View)]
 #[error("invalid {field}: {reason}")]
@@ -368,5 +261,6 @@ pub struct EndpointConfigError {
   /// Which endpoint URL field failed validation.
   field: EndpointUrlField,
   /// Why the URL was rejected.
-  reason: InvalidEndpointUrlReason,
+  #[source]
+  reason: EndpointUrlError,
 }

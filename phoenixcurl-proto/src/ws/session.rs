@@ -1,4 +1,5 @@
-//! Transport-blind Phoenix Eternal WebSocket (`/v1/ws`) session state machine.
+//! Transport-blind Phoenix Eternal WebSocket (`/v1/ws`) session state machine built on
+//! `tidecurl_utils::ws`.
 //!
 //! Models live-verified `wss://perp-api.phoenix.trade/v1/ws` behavior without owning sockets or
 //! timers:
@@ -20,20 +21,23 @@ use phoenixcurl_types::{
   ClientId, SlotU64,
   ws::{WsErrorMessage, WsServerMessage, WsSubscription, WsSubscriptionStatusMessage},
 };
+use tidecurl_utils::{
+  HeartbeatAction, HeartbeatConfig, HeartbeatTracker, SequenceTracker, SubscriptionSet,
+};
 use vitrina::View;
 
 #[cfg(feature = "serde")]
 use crate::{
-  error::{EncodeError, WsProtocolError},
+  error::{DecodeError, EncodeError, WsProtocolError},
   http::codec::JsonCodec,
 };
 
 /// Default client WebSocket ping cadence in milliseconds (`20_000` ms).
-pub const DEFAULT_WS_PING_INTERVAL_MS: u64 = 20_000;
+pub const DEFAULT_WS_PING_INTERVAL_MS: u64 = tidecurl_utils::ws::DEFAULT_PING_INTERVAL_MS;
 
 /// Default maximum time to wait for inbound activity after sending a ping before requesting
 /// reconnect (`10_000` ms).
-pub const DEFAULT_WS_PONG_TIMEOUT_MS: u64 = 10_000;
+pub const DEFAULT_WS_PONG_TIMEOUT_MS: u64 = tidecurl_utils::ws::DEFAULT_PONG_TIMEOUT_MS;
 
 /// Configuration for [`WsSession`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
@@ -116,11 +120,9 @@ pub struct WsSession {
   config: WsSessionConfig,
   connected: bool,
   client_id: Option<ClientId>,
-  desired: Vec<WsSubscription>,
-  confirmed: Vec<WsSubscription>,
-  last_exchange_seq: Option<u64>,
-  last_activity_ms: u64,
-  awaiting_pong_since_ms: Option<u64>,
+  subscriptions: SubscriptionSet<WsSubscription>,
+  exchange_seq: SequenceTracker,
+  heartbeat: HeartbeatTracker,
   outbound: VecDeque<WsOutbound>,
 }
 
@@ -128,15 +130,16 @@ impl WsSession {
   /// Creates a new disconnected [`WsSession`] with `config`.
   #[inline]
   pub fn new(config: WsSessionConfig) -> Self {
+    let hb_config = HeartbeatConfig::new()
+      .with_ping_interval_ms(config.ping_interval_ms())
+      .with_pong_timeout_ms(config.pong_timeout_ms());
     Self {
       config,
       connected: false,
       client_id: None,
-      desired: Vec::new(),
-      confirmed: Vec::new(),
-      last_exchange_seq: None,
-      last_activity_ms: 0,
-      awaiting_pong_since_ms: None,
+      subscriptions: SubscriptionSet::new(),
+      exchange_seq: SequenceTracker::new(),
+      heartbeat: HeartbeatTracker::new(hb_config, 0),
       outbound: VecDeque::new(),
     }
   }
@@ -162,19 +165,19 @@ impl WsSession {
   /// Returns the desired subscriptions maintained across reconnects.
   #[inline]
   pub fn desired_subscriptions(&self) -> &[WsSubscription] {
-    &self.desired
+    self.subscriptions.desired()
   }
 
   /// Returns the subscriptions currently confirmed by the server on this connection.
   #[inline]
   pub fn confirmed_subscriptions(&self) -> &[WsSubscription] {
-    &self.confirmed
+    self.subscriptions.confirmed()
   }
 
   /// Returns the last contiguous sequence number applied on the `exchange` channel, if any.
   #[inline]
   pub const fn last_exchange_sequence(&self) -> Option<u64> {
-    self.last_exchange_seq
+    self.exchange_seq.last()
   }
 
   /// Drains all queued outbound actions in FIFO order.
@@ -202,12 +205,11 @@ impl WsSession {
   ) -> Result<WsEvent, WsProtocolError> {
     self.connected = true;
     self.client_id = None;
-    self.confirmed.clear();
-    self.last_exchange_seq = None;
-    self.last_activity_ms = now_ms;
-    self.awaiting_pong_since_ms = None;
+    self.subscriptions.on_disconnected();
+    self.exchange_seq.reset();
+    self.heartbeat.reset(now_ms);
 
-    for sub in &self.desired {
+    for sub in self.subscriptions.desired() {
       let msg = WsClientMessage::subscribe(sub.clone());
       let text = encode_client_message(codec, &msg)?;
       self.outbound.push_back(WsOutbound::SendText(text));
@@ -220,9 +222,10 @@ impl WsSession {
   pub fn on_disconnected(&mut self) -> WsEvent {
     self.connected = false;
     self.client_id = None;
-    self.confirmed.clear();
-    self.last_exchange_seq = None;
-    self.awaiting_pong_since_ms = None;
+    self.subscriptions.on_disconnected();
+    self.exchange_seq.reset();
+    let last_activity = self.heartbeat.last_activity_ms();
+    self.heartbeat.reset(last_activity);
     self.outbound.clear();
     WsEvent::Disconnected
   }
@@ -239,10 +242,9 @@ impl WsSession {
     codec: &C,
     subscription: WsSubscription,
   ) -> Result<bool, WsProtocolError> {
-    if self.desired.iter().any(|s| s == &subscription) {
+    if !self.subscriptions.add_desired(subscription.clone()) {
       return Ok(false);
     }
-    self.desired.push(subscription.clone());
     if self.connected {
       let msg = WsClientMessage::subscribe(subscription);
       let text = encode_client_message(codec, &msg)?;
@@ -263,13 +265,11 @@ impl WsSession {
     codec: &C,
     subscription: &WsSubscription,
   ) -> Result<bool, WsProtocolError> {
-    let Some(pos) = self.desired.iter().position(|s| s == subscription) else {
+    let Some(removed) = self.subscriptions.remove_desired(subscription) else {
       return Ok(false);
     };
-    let removed = self.desired.remove(pos);
-    self.confirmed.retain(|s| s != &removed);
     if matches!(removed, WsSubscription::Exchange(_)) {
-      self.last_exchange_seq = None;
+      self.exchange_seq.reset();
     }
     if self.connected {
       let msg = WsClientMessage::unsubscribe(removed);
@@ -281,15 +281,13 @@ impl WsSession {
 
   /// Handles an inbound RFC 6455 protocol `PING` frame by queuing an immediate matching `PONG`.
   pub fn on_ping(&mut self, payload: Vec<u8>, now_ms: u64) {
-    self.last_activity_ms = now_ms;
-    self.awaiting_pong_since_ms = None;
+    self.heartbeat.on_activity(now_ms);
     self.outbound.push_back(WsOutbound::SendPong(payload));
   }
 
   /// Handles an inbound RFC 6455 protocol `PONG` frame, clearing any pending liveness timeout.
   pub fn on_pong(&mut self, now_ms: u64) {
-    self.last_activity_ms = now_ms;
-    self.awaiting_pong_since_ms = None;
+    self.heartbeat.on_activity(now_ms);
   }
 
   /// Advances idle ping and pong-timeout checks at caller-supplied timestamp `now_ms`.
@@ -297,18 +295,14 @@ impl WsSession {
     if !self.connected {
       return;
     }
-    if let Some(sent_at) = self.awaiting_pong_since_ms {
-      if now_ms.saturating_sub(sent_at) >= self.config.pong_timeout_ms() {
-        self.awaiting_pong_since_ms = None;
+    match self.heartbeat.tick(now_ms) {
+      HeartbeatAction::None => {}
+      HeartbeatAction::SendPing => {
+        self.outbound.push_back(WsOutbound::SendPing(Vec::new()));
+      }
+      HeartbeatAction::Reconnect => {
         self.outbound.push_back(WsOutbound::Reconnect);
       }
-      return;
-    }
-    if self.config.ping_interval_ms() > 0
-      && now_ms.saturating_sub(self.last_activity_ms) >= self.config.ping_interval_ms()
-    {
-      self.awaiting_pong_since_ms = Some(now_ms);
-      self.outbound.push_back(WsOutbound::SendPing(Vec::new()));
     }
   }
 
@@ -324,12 +318,11 @@ impl WsSession {
     payload: &[u8],
     now_ms: u64,
   ) -> Result<Vec<WsEvent>, WsProtocolError> {
-    self.last_activity_ms = now_ms;
-    self.awaiting_pong_since_ms = None;
+    self.heartbeat.on_activity(now_ms);
 
     let msg: WsServerMessage = codec
       .decode_slice(payload)
-      .map_err(WsProtocolError::Decode)?;
+      .map_err(|err| WsProtocolError::Decode(DecodeError::from(err)))?;
     let mut events = Vec::with_capacity(2);
 
     match msg {
@@ -339,14 +332,14 @@ impl WsSession {
         }
         match status.status() {
           WsSubscriptionStatusKind::Subscribed => {
-            if !self.confirmed.iter().any(|s| s == status.subscription()) {
-              self.confirmed.push(status.subscription().clone());
-            }
+            self
+              .subscriptions
+              .mark_confirmed(status.subscription().clone());
           }
           WsSubscriptionStatusKind::Unsubscribed => {
-            self.confirmed.retain(|s| s != status.subscription());
+            self.subscriptions.mark_unconfirmed(status.subscription());
             if matches!(status.subscription(), WsSubscription::Exchange(_)) {
-              self.last_exchange_seq = None;
+              self.exchange_seq.reset();
             }
           }
         }
@@ -379,23 +372,13 @@ impl WsSession {
     let seq = msg.sequence_number().get();
     match msg {
       WsExchangeMessage::EncodedSnapshot(_) | WsExchangeMessage::Snapshot(_) => {
-        self.last_exchange_seq = Some(seq);
+        self.exchange_seq.on_snapshot(seq);
         None
       }
-      WsExchangeMessage::Delta(delta) => {
-        let Some(prev) = self.last_exchange_seq else {
-          self.last_exchange_seq = Some(seq);
-          return None;
-        };
-        let expected = prev.saturating_add(1);
-        if seq == expected {
-          self.last_exchange_seq = Some(seq);
-          None
-        } else {
-          self.last_exchange_seq = None;
-          Some(ExchangeSequenceGap::new(expected, seq, delta.slot()))
-        }
-      }
+      WsExchangeMessage::Delta(delta) => self
+        .exchange_seq
+        .on_delta(seq)
+        .map(|gap| ExchangeSequenceGap::new(gap.expected(), gap.received(), delta.slot())),
       _ => None,
     }
   }
@@ -403,7 +386,8 @@ impl WsSession {
   #[cfg(feature = "serde")]
   fn queue_exchange_resubscribe<C: JsonCodec>(&mut self, codec: &C) -> Result<(), WsProtocolError> {
     let Some(exchange_sub) = self
-      .desired
+      .subscriptions
+      .desired()
       .iter()
       .find(|s| matches!(s, WsSubscription::Exchange(_)))
       .cloned()
@@ -434,7 +418,9 @@ fn encode_client_message<C: JsonCodec>(
   codec: &C,
   msg: &WsClientMessage,
 ) -> Result<String, WsProtocolError> {
-  let bytes = codec.encode_vec(msg).map_err(WsProtocolError::Encode)?;
+  let bytes = codec
+    .encode_vec(msg)
+    .map_err(|err| WsProtocolError::Encode(EncodeError::from(err)))?;
   String::from_utf8(bytes).map_err(|_| {
     WsProtocolError::Encode(EncodeError::InvalidParameter(
       phoenixcurl_types::Utf8Bytes::from_static("encoded WebSocket frame was not valid UTF-8"),
