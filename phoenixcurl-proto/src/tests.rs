@@ -152,7 +152,7 @@ fn binary_cursor_compact_u16_and_all_account_decoders() {
   );
   cur.skip(2).unwrap();
   assert!(cur.is_empty());
-  assert_eq!(cur.remaining_slice(), &[]);
+  assert!(cur.remaining_slice().is_empty());
 
   // Compact-u16 error branches.
   let bad_cases: [&[u8]; 5] = [

@@ -541,6 +541,10 @@ fn ids_closed_enums_and_on_chain_account_models() {
   assert!(flicker.active());
 }
 
+fn assert_str_eq(actual: &str, expected: &str) {
+  assert_eq!(actual, expected);
+}
+
 fn assert_closed_str_enum<T>(cases: &[(T, &'static str)], expected_name: &str)
 where
   T: Copy
@@ -557,7 +561,7 @@ where
   for<'a> &'a str: PartialEq<T>,
 {
   for &(variant, wire) in cases {
-    assert_eq!(variant.as_ref(), wire);
+    assert_str_eq(variant.as_ref(), wire);
     assert_eq!(variant.to_string(), wire);
     assert_eq!(T::from_str(wire), Ok(variant));
     assert_eq!(T::try_from(wire), Ok(variant));
@@ -569,7 +573,7 @@ where
     assert!(!<T as PartialEq<str>>::eq(&variant, "__invalid__"));
   }
   let err = T::from_str("__invalid__").unwrap_err();
-  assert_eq!(err.expected(), expected_name);
+  assert_str_eq(err.expected(), expected_name);
   assert_eq!(T::try_from("__invalid__"), Err(err));
   assert_eq!(T::try_from(Utf8Bytes::from_static("__invalid__")), Err(err));
 }
@@ -1375,9 +1379,9 @@ mod alloc_tests {
     assert_eq!(from_utf8, from_string);
     assert_eq!(from_utf8, from_parsed);
     let deref_str: &str = &from_utf8;
-    assert_eq!(deref_str, sample);
-    assert_eq!(from_utf8.as_ref(), sample);
-    assert_eq!(Borrow::<str>::borrow(&from_utf8), sample);
+    assert_str_eq(deref_str, sample);
+    assert_str_eq(from_utf8.as_ref(), sample);
+    assert_str_eq(Borrow::<str>::borrow(&from_utf8), sample);
     assert_eq!(from_utf8.to_string(), sample);
     assert!(<T as PartialEq<str>>::eq(&from_utf8, sample));
     assert!(<T as PartialEq<&str>>::eq(&from_utf8, &sample));
@@ -1402,13 +1406,14 @@ mod alloc_tests {
     str: PartialEq<T>,
     for<'a> &'a str: PartialEq<T>,
   {
-    for (variant, &wire) in cases {
-      assert_eq!(variant.as_ref(), wire);
+    for (variant, wire) in cases {
+      let wire: &'static str = *wire;
+      assert_str_eq(variant.as_ref(), wire);
       assert_eq!(variant.to_string(), wire);
-      assert_eq!(T::from(wire), *variant);
-      assert_eq!(T::from(Utf8Bytes::from_static(wire)), *variant);
-      assert_eq!(T::from(String::from(wire)), *variant);
-      assert_eq!(T::from_str(wire).unwrap(), *variant);
+      assert_eq!(&T::from(wire), variant);
+      assert_eq!(&T::from(Utf8Bytes::from_static(wire)), variant);
+      assert_eq!(&T::from(String::from(wire)), variant);
+      assert_eq!(&T::from_str(wire).unwrap(), variant);
       assert!(<T as PartialEq<str>>::eq(variant, wire));
       assert!(<T as PartialEq<&str>>::eq(variant, &wire));
       assert!(<str as PartialEq<T>>::eq(wire, variant));
@@ -1416,7 +1421,7 @@ mod alloc_tests {
     }
     let custom = "__custom_wire__";
     let other = T::from(custom);
-    assert_eq!(other.as_ref(), custom);
+    assert_str_eq(other.as_ref(), custom);
     assert_eq!(other.to_string(), custom);
     assert_eq!(T::from(Utf8Bytes::from_static(custom)), other);
     assert_eq!(T::from(String::from(custom)), other);
@@ -2457,10 +2462,10 @@ mod serde_full_tests {
   {
     let json = serde_json::to_string(known).unwrap();
     assert_eq!(json, format!("\"{wire}\""));
-    assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *known);
+    assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), known);
     assert_eq!(
-      serde_json::from_value::<T>(serde_json::json!(wire)).unwrap(),
-      *known
+      &serde_json::from_value::<T>(serde_json::json!(wire)).unwrap(),
+      known
     );
     assert!(serde_json::from_str::<T>("123").is_err());
 
@@ -2633,16 +2638,17 @@ mod serde_full_tests {
         .unwrap(),
       NewtypeWrap(7)
     );
-    assert_eq!(
-      BufferedValue::Str(String::from("bid"))
-        .deserialize_into::<Side, serde_json::Error>()
-        .unwrap(),
-      Side::Bid
-    );
     #[derive(Debug, PartialEq, Eq, Deserialize)]
     enum MapEnum {
+      Unit,
       Val(u64),
     }
+    assert_eq!(
+      BufferedValue::Str(String::from("Unit"))
+        .deserialize_into::<MapEnum, serde_json::Error>()
+        .unwrap(),
+      MapEnum::Unit
+    );
     assert_eq!(
       BufferedValue::Map(vec![(
         BufferedValue::Str(String::from("Val")),
@@ -2654,7 +2660,7 @@ mod serde_full_tests {
     );
     assert!(
       BufferedValue::U64(9)
-        .deserialize_into::<Side, serde_json::Error>()
+        .deserialize_into::<MapEnum, serde_json::Error>()
         .is_err()
     );
     let _ignored: serde::de::IgnoredAny = BufferedValue::U64(9)
