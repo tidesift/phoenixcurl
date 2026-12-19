@@ -24,7 +24,7 @@ workspace architecture covering Phoenix Eternal perpetuals (crypto, equities, co
 
 | Crate | Role |
 |-------|------|
-| [`phoenixcurl`] | Umbrella facade re-exporting `phoenixcurl-types` and `phoenixcurl-proto`, plus future HTTP/WebSocket drivers and CLI |
+| [`phoenixcurl`] | Umbrella facade re-exporting `phoenixcurl-types`, `phoenixcurl-proto`, and optional `tidecurl-transport` sync/async HTTP (`ureq` / `reqwest`) and WebSocket (`tungstenite` / `tokio-tungstenite`) clients |
 | [`phoenixcurl-proto`] | Transport-blind Sans-I/O protocol core (Phoenix Eternal REST/WS codecs, Solana JSON-RPC & WS sessions, safe little-endian account decoders, and pure-Rust Solana transaction/PDA/Flight instruction builders) |
 | [`phoenixcurl-types`] | Pure `no_std` wire data models and `serde` / `strict-serde` codecs for Phoenix Perpetuals's REST and WebSocket APIs |
 
