@@ -1,10 +1,15 @@
-use phoenixcurl_types::{Bps, ProgramIds, Pubkey, QuoteAtoms};
+use phoenixcurl_types::{
+  AssetId, Bps, OrderSequenceNumber, ProgramIds, Pubkey, QuoteAtoms, Side, SlotU64, TimestampSec,
+};
 
 use crate::{
   AccountDecodeError, BinaryCursor, GLOBAL_CONFIGURATION_DISCRIMINANT, HttpMethod,
   JWT_REFRESH_GRACE_WINDOW_SECS, MAINNET_REST_URL, MAINNET_WS_URL, Network, RateLimitConfig,
-  SOLANA_DEVNET_RPC_URL, SOLANA_MAINNET_RPC_URL, VERSION, decode_flight_builder_state,
-  decode_flight_global_state, decode_global_configuration, read_compact_u16,
+  SOLANA_DEVNET_RPC_URL, SOLANA_MAINNET_RPC_URL, VERSION, decode_conditional_order_header,
+  decode_ember_vault_state, decode_escrow_header, decode_flight_builder_state,
+  decode_flight_global_state, decode_global_configuration, decode_market_header,
+  decode_orderbook_header, decode_permission_account, decode_spline_collection_header,
+  decode_stop_losses_header, read_compact_u16,
 };
 
 #[test]
@@ -107,15 +112,187 @@ fn safe_binary_account_decoders_and_compact_u16() {
   );
 }
 
+#[test]
+fn binary_cursor_compact_u16_and_all_account_decoders() {
+  // BinaryCursor helper methods, integer/bool/side reads, and bounds checks.
+  let mut raw = [0_u8; 48];
+  raw[0] = 1; // bool true
+  raw[1] = 0; // Side::Bid
+  raw[2] = 1; // Side::Ask
+  raw[3] = 2; // invalid Side
+  raw[4..6].copy_from_slice(&0x1234_u16.to_le_bytes());
+  raw[6..14].copy_from_slice(&(-999_i64).to_le_bytes());
+  raw[14..30].copy_from_slice(&0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128.to_le_bytes());
+  raw[30..46].copy_from_slice(&(-123_456_789_i128).to_le_bytes());
+  raw[46] = 0xAA;
+  raw[47] = 0xBB;
+
+  let mut cur = BinaryCursor::new(&raw);
+  assert_eq!(cur.offset(), 0);
+  assert_eq!(cur.remaining(), 48);
+  assert!(!cur.is_empty());
+  assert_eq!(cur.read_bool(), Ok(true));
+  assert_eq!(cur.read_side(), Ok(Side::Bid));
+  assert_eq!(cur.read_side(), Ok(Side::Ask));
+  assert_eq!(cur.read_side(), Err(AccountDecodeError::InvalidSide));
+  assert_eq!(cur.read_u16_le(), Ok(0x1234));
+  assert_eq!(cur.read_i64_le(), Ok(-999));
+  assert_eq!(
+    cur.read_u128_le(),
+    Ok(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10)
+  );
+  assert_eq!(cur.read_i128_le(), Ok(-123_456_789));
+  assert_eq!(cur.offset(), 46);
+  assert_eq!(cur.remaining(), 2);
+  assert_eq!(cur.remaining_slice(), &[0xAA, 0xBB]);
+  assert_eq!(cur.skip(3), Err(AccountDecodeError::BufferTooShort));
+  assert_eq!(
+    cur.skip(usize::MAX),
+    Err(AccountDecodeError::BufferTooShort)
+  );
+  cur.skip(2).unwrap();
+  assert!(cur.is_empty());
+  assert_eq!(cur.remaining_slice(), &[]);
+
+  // Compact-u16 error branches.
+  let bad_cases: [&[u8]; 5] = [
+    &[],
+    &[0x80],
+    &[0x80, 0x80],
+    &[0x80, 0x80, 0x00],
+    &[0x80, 0x80, 0x04],
+  ];
+  for bad in bad_cases {
+    let mut c = BinaryCursor::new(bad);
+    assert_eq!(
+      read_compact_u16(&mut c),
+      Err(AccountDecodeError::InvalidCompactU16)
+    );
+  }
+
+  let disc = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+
+  // MarketHeader (150 bytes)
+  let mut market = [0_u8; 150];
+  market[..8].copy_from_slice(&disc);
+  market[8..12].copy_from_slice(&7_u32.to_le_bytes());
+  market[12..44].copy_from_slice(ProgramIds::PROD_PHOENIX.as_bytes());
+  market[44..76].copy_from_slice(ProgramIds::FLIGHT.as_bytes());
+  market[76..108].copy_from_slice(ProgramIds::HAWKEYE.as_bytes());
+  market[108..116].copy_from_slice(&1_000_u64.to_le_bytes());
+  market[116] = 3;
+  market[117..121].copy_from_slice(&500_u32.to_le_bytes());
+  market[121..125].copy_from_slice(&250_u32.to_le_bytes());
+  market[125..141].copy_from_slice(&(-42_i128).to_le_bytes());
+  market[141..149].copy_from_slice(&1_797_000_000_i64.to_le_bytes());
+  market[149] = 1;
+  let m = decode_market_header(&market, &disc).unwrap();
+  assert_eq!(m.asset_id(), AssetId::new(7));
+  assert_eq!(m.quote_atoms_per_tick(), QuoteAtoms::new(1_000));
+  assert_eq!(m.base_lots_decimals(), 3);
+  assert_eq!(m.initial_margin_bps(), Bps::new(500));
+  assert_eq!(m.maintenance_margin_bps(), Bps::new(250));
+  assert_eq!(m.cumulative_funding_index(), -42);
+  assert_eq!(m.last_funding_timestamp(), TimestampSec::new(1_797_000_000));
+  assert!(m.active());
+
+  // OrderbookHeader (64 bytes)
+  let mut book = [0_u8; 64];
+  book[..8].copy_from_slice(&disc);
+  book[8..40].copy_from_slice(ProgramIds::PROD_PHOENIX.as_bytes());
+  book[40..48].copy_from_slice(&99_u64.to_le_bytes());
+  book[48..52].copy_from_slice(&12_u32.to_le_bytes());
+  book[52..56].copy_from_slice(&15_u32.to_le_bytes());
+  book[56..64].copy_from_slice(&500_000_u64.to_le_bytes());
+  let ob = decode_orderbook_header(&book, &disc).unwrap();
+  assert_eq!(
+    ob.next_order_sequence_number(),
+    OrderSequenceNumber::new(99)
+  );
+  assert_eq!(ob.num_bids(), 12);
+  assert_eq!(ob.num_asks(), 15);
+  assert_eq!(ob.last_updated_slot(), SlotU64::new(500_000));
+
+  // SplineCollectionHeader (52 bytes)
+  let mut spline = [0_u8; 52];
+  spline[..8].copy_from_slice(&disc);
+  spline[8..40].copy_from_slice(ProgramIds::PROD_PHOENIX.as_bytes());
+  spline[40..44].copy_from_slice(&4_u32.to_le_bytes());
+  spline[44..52].copy_from_slice(&500_001_u64.to_le_bytes());
+  let sp = decode_spline_collection_header(&spline, &disc).unwrap();
+  assert_eq!(sp.num_splines(), 4);
+  assert_eq!(sp.last_updated_slot(), SlotU64::new(500_001));
+
+  // ConditionalOrderHeader (52 bytes)
+  let mut cond = [0_u8; 52];
+  cond[..8].copy_from_slice(&disc);
+  cond[8..40].copy_from_slice(ProgramIds::PROD_LOG_AUTHORITY.as_bytes());
+  cond[40..44].copy_from_slice(&2_u32.to_le_bytes());
+  cond[44..52].copy_from_slice(&10_u64.to_le_bytes());
+  let ch = decode_conditional_order_header(&cond, &disc).unwrap();
+  assert_eq!(ch.active_count(), 2);
+  assert_eq!(ch.next_sequence_number(), OrderSequenceNumber::new(10));
+
+  // StopLossesHeader (44 bytes)
+  let mut sl = [0_u8; 44];
+  sl[..8].copy_from_slice(&disc);
+  sl[8..40].copy_from_slice(ProgramIds::PROD_LOG_AUTHORITY.as_bytes());
+  sl[40..44].copy_from_slice(&3_u32.to_le_bytes());
+  let slh = decode_stop_losses_header(&sl, &disc).unwrap();
+  assert_eq!(slh.active_count(), 3);
+
+  // EscrowHeader (52 bytes)
+  let mut esc = [0_u8; 52];
+  esc[..8].copy_from_slice(&disc);
+  esc[8..40].copy_from_slice(ProgramIds::FLIGHT.as_bytes());
+  esc[40..48].copy_from_slice(&250_000_u64.to_le_bytes());
+  esc[48..52].copy_from_slice(&5_u32.to_le_bytes());
+  let eh = decode_escrow_header(&esc, &disc).unwrap();
+  assert_eq!(eh.pending_quote_atoms(), QuoteAtoms::new(250_000));
+  assert_eq!(eh.pending_requests(), 5);
+
+  // PermissionAccount (88 bytes)
+  let mut perm = [0_u8; 88];
+  perm[..8].copy_from_slice(&disc);
+  perm[8..40].copy_from_slice(ProgramIds::PROD_LOG_AUTHORITY.as_bytes());
+  perm[40..72].copy_from_slice(ProgramIds::FLIGHT.as_bytes());
+  perm[72..80].copy_from_slice(&0b101_u64.to_le_bytes());
+  perm[80..88].copy_from_slice(&1_800_000_000_i64.to_le_bytes());
+  let pa = decode_permission_account(&perm, &disc).unwrap();
+  assert_eq!(pa.permissions(), 0b101);
+  assert_eq!(pa.expires_at(), TimestampSec::new(1_800_000_000));
+
+  // EmberVaultState (101 bytes)
+  let mut ember = [0_u8; 101];
+  ember[..8].copy_from_slice(&disc);
+  ember[8..40].copy_from_slice(ProgramIds::EMBER.as_bytes());
+  ember[40..72].copy_from_slice(ProgramIds::PROD_GLOBAL_CONFIG.as_bytes());
+  ember[72..88].copy_from_slice(&1_000_000_u128.to_le_bytes());
+  ember[88..96].copy_from_slice(&2_000_000_u64.to_le_bytes());
+  ember[96..100].copy_from_slice(&1_000_u32.to_le_bytes());
+  ember[100] = 252;
+  let ev = decode_ember_vault_state(&ember, &disc).unwrap();
+  assert_eq!(ev.total_shares(), 1_000_000);
+  assert_eq!(ev.total_quote_atoms(), QuoteAtoms::new(2_000_000));
+  assert_eq!(ev.performance_fee_bps(), Bps::new(1_000));
+  assert_eq!(ev.bump(), 252);
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod alloc_tests {
   use core::time::Duration;
-  use std::{format, vec::Vec};
+  use std::{format, string::String, vec, vec::Vec};
+
+  use phoenixcurl_types::{ApiError, ApiErrorCode, SlotU64};
 
   use crate::{
-    AccountDecodeError, AuthError, BearerToken, EndpointOptions, EndpointSurface, EndpointUrlError,
-    Endpoints, Network, PhoenixResponseHeaders, RateLimitBudget, RateLimitConfig,
-    accounts::BinaryCursor, decode_base64, encode_compact_u16, read_compact_u16,
+    AccessTokenSource, AccountDecodeError, ApiErrorResponse, AuthError, BearerToken, DecodeError,
+    EncodedBody, EncodedRequest, EndpointOptions, EndpointSurface, EndpointUrlError, Endpoints,
+    HttpMethod, HttpStatusError, JwtSessionTracker, Network, PhoenixResponseHeaders,
+    RateLimitBudget, RateLimitConfig,
+    accounts::BinaryCursor,
+    decode_base64, encode_compact_u16, read_compact_u16,
+    ws::{L2BookState, WsSession},
   };
 
   #[test]
@@ -228,36 +405,163 @@ mod alloc_tests {
     budget.prune(5_000);
     assert_eq!(budget.remaining(5_000), 2);
   }
+
+  #[test]
+  fn endpoints_default_errors_rate_limit_request_and_ws_alloc_paths() {
+    assert_eq!(Endpoints::default(), Endpoints::mainnet());
+    assert_eq!(Endpoints::beta().network(), Network::Beta);
+
+    // ApiErrorResponse::into_api_error and DecodeError helper branches.
+    let api_rate = ApiErrorResponse::new(
+      400,
+      ApiError::new("rate_limited").with_code(ApiErrorCode::RATE_LIMITED),
+    );
+    assert_eq!(api_rate.clone().into_api_error().error(), "rate_limited");
+    let dec_api_rate = DecodeError::Api(api_rate);
+    assert!(dec_api_rate.is_rate_limited());
+    assert!(!dec_api_rate.is_auth_error());
+
+    let dec_http_429 = DecodeError::HttpStatus(HttpStatusError::from_bytes(429, b"slow down"));
+    assert!(dec_http_429.is_rate_limited());
+    assert!(!dec_http_429.is_auth_error());
+
+    let dec_api_auth = DecodeError::Api(ApiErrorResponse::new(
+      400,
+      ApiError::new("bad_auth").with_code(ApiErrorCode::UNAUTHORIZED),
+    ));
+    assert!(dec_api_auth.is_auth_error());
+    assert!(!dec_api_auth.is_rate_limited());
+
+    let dec_acct = DecodeError::Account(AccountDecodeError::InvalidBase64);
+    assert_eq!(dec_acct.http_status(), None);
+    assert!(dec_acct.api_error().is_none());
+    assert!(dec_acct.rpc_error().is_none());
+    assert!(!dec_acct.is_rate_limited());
+    assert!(!dec_acct.is_auth_error());
+    assert!(!dec_acct.is_terminal_auth_refresh_error());
+
+    // RateLimitBudget::default and PhoenixResponseHeaders ignored/blank headers.
+    let empty_hdrs =
+      PhoenixResponseHeaders::parse([("x-unrelated", "value"), ("x-phoenix-ctr-hash", "   ")]);
+    assert!(empty_hdrs.ctr_hash().is_none());
+    assert!(empty_hdrs.retry_after().is_none());
+    let mut default_budget = RateLimitBudget::default();
+    default_budget.apply_response_headers(1_000, &empty_hdrs);
+    assert_eq!(default_budget.remaining(1_000), 600);
+
+    // Empty JwtSessionTracker accessors, AccessTokenSource, and EncodedRequest helpers.
+    let empty_tracker = JwtSessionTracker::new();
+    assert!(empty_tracker.session().is_none());
+    assert!(empty_tracker.is_access_expired(0));
+    assert!(!empty_tracker.needs_refresh(0, 60));
+    assert!(empty_tracker.is_refresh_expired(0));
+    assert!(AccessTokenSource::bearer_token(&empty_tracker).is_none());
+    assert!(format!("{empty_tracker:?}").contains("has_session"));
+
+    let tok = BearerToken::new("jwt-tok").unwrap();
+    let mut auth_req = EncodedRequest::new(
+      EndpointSurface::PhoenixRest,
+      HttpMethod::Post,
+      "/v1/test",
+      EncodedBody::Json(b"{}".to_vec()),
+      true,
+      1,
+    );
+    assert_eq!(
+      auth_req.authorize_with(&empty_tracker),
+      Err(AuthError::NoActiveSession)
+    );
+    auth_req.set_bearer_token(tok.clone());
+    assert_eq!(
+      auth_req.headers(),
+      vec![
+        ("content-type", String::from("application/json")),
+        ("authorization", String::from("Bearer jwt-tok")),
+      ]
+    );
+
+    let mut pub_req = EncodedRequest::new(
+      EndpointSurface::PhoenixRest,
+      HttpMethod::Get,
+      "/v1/public",
+      EncodedBody::Empty,
+      false,
+      1,
+    );
+    pub_req.authorize_with(&empty_tracker).unwrap();
+    assert!(pub_req.headers().is_empty());
+    let with_tok = pub_req.with_bearer_token(tok);
+    assert_eq!(with_tok.headers().len(), 1);
+
+    // WsSession::default + disconnected tick, and L2BookState initial accessors.
+    let mut ws = WsSession::default();
+    assert!(!ws.is_connected());
+    ws.tick(10_000);
+    assert!(ws.pop_outbound().is_none());
+
+    let book = L2BookState::new("SOL");
+    assert_eq!(book.symbol().as_str(), "SOL");
+    assert!(!book.has_snapshot());
+    assert_eq!(book.last_slot(), SlotU64::ZERO);
+    assert_eq!(book.last_slot_index(), 0);
+  }
 }
 
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
 mod serde_tests {
   use core::str::FromStr as _;
-  use std::{string::String, vec};
+  use std::{format, string::String, vec, vec::Vec};
 
   use phoenixcurl_types::{
-    CandleTimeframe, Commitment, Decimal, MarketSymbol, ProgramIds, Signature, SlotU64, ThinVec,
-    TimestampSec, TraderPdaIndex, Utf8Bytes,
+    AssetSymbol, CandleTimeframe, Commitment, ConditionalOrderKind, Decimal, Empty, MarketSymbol,
+    NonceId, OrderSequenceNumber, ProgramIds, ReferralCode, Side, Signature, SlotU64, ThinVec,
+    TimestampMs, TimestampSec, TraderPdaIndex, Utf8Bytes,
     rest::{
-      auth::{AuthSession, RefreshTokenRequest},
-      ix::{CollateralSwapRequest, PlaceIsolatedLimitOrderRequest},
+      auth::{
+        AuthSession, PrivyLoginRequest, RefreshTokenRequest, ServiceChallengeRequest,
+        ServiceLoginRequest, WalletLoginRequest, WalletTransactionChallengeRequest,
+        WalletTransactionLoginRequest,
+      },
+      ix::{
+        ActivateReferralTxRequest, AttachedConditionalSpec, BuildRegisterIxsRequest,
+        CancelConditionalOrderRequest, CancelStopLossOrderRequest, CollateralSwapRequest,
+        PlaceAttachedConditionalOrderRequest, PlaceIsolatedLimitOrderEnhancedRequest,
+        PlaceIsolatedLimitOrderRequest, PlaceIsolatedLimitOrderWithConditionalsRequest,
+        PlaceIsolatedMarketOrderEnhancedRequest, PlaceIsolatedMarketOrderRequest,
+        PlacePositionConditionalOrderRequest, PlaceStopLossOrderRequest, SendRegisterIxsRequest,
+      },
       market::OrderbookSnapshot,
       trader::NotificationsAckRequest,
     },
     rpc::JsonRpcId,
-    ws::{WsExchangeSubscription, WsL2BookSubscription, WsSubscription},
+    ws::{WsExchangeSubscription, WsL2BookSubscription, WsOrderbookMessage, WsSubscription},
   };
 
   use crate::{
-    BearerToken, DecodeError, DefaultJsonCodec, EndpointSurface, HttpMethod, HttpOperation as _,
-    JwtSessionTracker,
+    AccessTokenSource, BearerToken, DecodeError, DefaultJsonCodec, EndpointSurface, HttpMethod,
+    HttpOperation as _, JsonCodec, JsonError, JwtSessionTracker,
     http::{
-      AckNotifications, BuildCollateralSwap, BuildIsolatedLimitOrder, CheckInvite, GetAccountInfo,
-      GetAuthNonce, GetCandlesV2, GetCollateralAssets, GetExchangeKeys, GetExchangeStatus,
-      GetFundingOverview, GetJwks, GetLatestBlockhash, GetMarket, GetMarketCalendar,
-      GetMarketStatsLatest, GetMultipleAccounts, GetOrderbook, GetPosition, GetPriceHistory,
-      GetSignatureStatuses, GetTraderState, ListMarkets, ListNotifications, LogoutAuthSession,
-      SendTransaction, SimulateTransaction,
+      AckNotifications, AckNotificationsUpTo, ActivateReferralTx, BuildAttachedConditionalOrder,
+      BuildCancelConditionalOrder, BuildCancelStopLossOrder, BuildCollateralSwap,
+      BuildIsolatedLimitOrder, BuildIsolatedLimitOrderEnhanced,
+      BuildIsolatedLimitOrderWithConditionals, BuildIsolatedMarketOrder,
+      BuildIsolatedMarketOrderEnhanced, BuildPositionConditionalOrder, BuildRegisterIxs,
+      BuildStopLossOrder, CheckInvite, CreateServiceChallenge, CreateWalletTransactionChallenge,
+      GetAccountInfo, GetAuthNonce, GetCandles, GetCandlesV2, GetCollateralAssets,
+      GetCommodityCalendar, GetExchangeKeys, GetExchangeSnapshot, GetExchangeStatus,
+      GetExchangeView, GetFundingOverview, GetFundingRates, GetJwks, GetLatestBlockhash,
+      GetMarkPrice, GetMarket, GetMarketCalendar, GetMarketCalendarById, GetMarketStats,
+      GetMarketStatsLatest, GetMultipleAccounts, GetNextCommodityTransition,
+      GetNextMarketCalendarTransition, GetOrderbook, GetPosition, GetPositionEvents,
+      GetPositionSeries, GetPositionTrades, GetPriceHistory, GetReferralActivationPermission,
+      GetSignatureStatuses, GetTradeFills, GetTraderCapabilities, GetTraderCollateralHistoryV2,
+      GetTraderFundingHistory, GetTraderMarketPnl, GetTraderOrdersV2, GetTraderPnl,
+      GetTraderPortfolioValues, GetTraderState, GetTraderTradesV2, GetTraderTwap, GetTraderView,
+      GetUserCollateralTotals, GetUserFundingHourly, GetUserLiquidationHistory, GetUserOrdersV2,
+      GetUserTradesV2, ListFundingOverview, ListMarkets, ListMarketsStatsLatest, ListNotifications,
+      ListUserPositions, LoginPrivy, LoginService, LoginWallet, LoginWalletTransaction,
+      LogoutAuthSession, RefreshAuthSession, SendRegisterIxs, SendTransaction, SimulateTransaction,
+      decode_phoenix_empty, decode_solana_rpc_response,
     },
     ws::{L2BookState, WsEvent, WsOutbound, WsSession, WsSessionConfig},
   };
@@ -696,5 +1000,1276 @@ mod serde_tests {
     assert_eq!(session.pop_outbound(), Some(WsOutbound::Reconnect));
     assert!(session.on_disconnected().is_disconnected());
     assert_eq!(session.desired_subscriptions().len(), 1);
+  }
+
+  #[test]
+  fn jwt_tracker_codec_and_all_rest_and_rpc_operations() {
+    let codec = DefaultJsonCodec::default();
+    let pk = ProgramIds::PROD_LOG_AUTHORITY;
+    let sig_json = format!(r#""{}""#, Signature::ZERO);
+    let session_json = br#"{"token_type":"Bearer","access_token":"tok1","expires_in":900,"refresh_token":"ref1","refresh_expires_in":604800}"#;
+
+    // JwtSessionTracker session(), is_access_expired(), AccessTokenSource::bearer_token.
+    let s1: AuthSession = codec.decode_slice(session_json).unwrap();
+    let tracker = JwtSessionTracker::with_session(s1, 1_000);
+    assert!(tracker.session().is_some());
+    assert!(!tracker.is_access_expired(1_500));
+    assert!(tracker.is_access_expired(1_900));
+    assert_eq!(
+      AccessTokenSource::bearer_token(&tracker).unwrap().as_str(),
+      "tok1"
+    );
+
+    // decode_phoenix_empty & decode_solana_rpc_response edge cases.
+    assert_eq!(decode_phoenix_empty(&codec, 200, b"{}").unwrap(), Empty);
+    assert!(
+      decode_phoenix_empty(&codec, 401, br#"{"error":"unauthorized"}"#)
+        .unwrap_err()
+        .is_api()
+    );
+    assert!(
+      decode_solana_rpc_response::<_, Empty>(
+        &codec,
+        429,
+        br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limited"}}"#,
+      )
+      .unwrap_err()
+      .is_rpc()
+    );
+    assert!(
+      decode_solana_rpc_response::<_, Empty>(&codec, 502, b"bad gateway")
+        .unwrap_err()
+        .is_http_status()
+    );
+
+    // Auth REST operations.
+    let nonce_op = GetAuthNonce::new(pk);
+    assert_eq!(
+      nonce_op
+        .decode(&codec, 200, br#"{"nonce_id":"n1","message":"sign me"}"#)
+        .unwrap()
+        .message(),
+      "sign me"
+    );
+    let jwks = GetJwks
+      .decode(&codec, 200, br#"{"keys":[{"kty":"OKP"}]}"#)
+      .unwrap();
+    assert_eq!(jwks.keys().len(), 1);
+
+    let login_w = LoginWallet::new(WalletLoginRequest::new(
+      pk,
+      Signature::ZERO,
+      NonceId::from_static("n1"),
+    ));
+    assert_eq!(
+      login_w.encode(&codec).unwrap().path_and_query(),
+      "/v1/auth/login/wallet"
+    );
+    assert_eq!(
+      login_w
+        .decode(&codec, 200, session_json)
+        .unwrap()
+        .expires_in(),
+      900
+    );
+
+    let tx_chal = CreateWalletTransactionChallenge::new(WalletTransactionChallengeRequest::new(pk));
+    assert_eq!(
+      tx_chal.encode(&codec).unwrap().path_and_query(),
+      "/v1/auth/wallet/transaction-challenge"
+    );
+    assert_eq!(
+      tx_chal
+        .decode(&codec, 200, br#"{"nonce_id":"n1","transaction":"AQ=="}"#)
+        .unwrap()
+        .transaction(),
+      "AQ=="
+    );
+
+    let tx_login = LoginWalletTransaction::new(WalletTransactionLoginRequest::new(
+      pk,
+      NonceId::from_static("n1"),
+      "AQ==",
+    ));
+    assert_eq!(
+      tx_login.encode(&codec).unwrap().path_and_query(),
+      "/v1/auth/login/wallet/transaction"
+    );
+    assert_eq!(
+      tx_login
+        .decode(&codec, 200, session_json)
+        .unwrap()
+        .expires_in(),
+      900
+    );
+
+    let svc_chal = CreateServiceChallenge::new(ServiceChallengeRequest::new("svc-1"));
+    assert_eq!(
+      svc_chal.encode(&codec).unwrap().path_and_query(),
+      "/v1/auth/login/service/challenge"
+    );
+    assert_eq!(
+      svc_chal
+        .decode(&codec, 200, br#"{"nonce_id":"n1","message":"svc"}"#)
+        .unwrap()
+        .message(),
+      "svc"
+    );
+
+    let svc_login = LoginService::new(ServiceLoginRequest::new(
+      "svc-1",
+      Signature::ZERO,
+      NonceId::from_static("n1"),
+    ));
+    assert_eq!(
+      svc_login.encode(&codec).unwrap().path_and_query(),
+      "/v1/auth/login/service"
+    );
+    assert_eq!(
+      svc_login
+        .decode(&codec, 200, session_json)
+        .unwrap()
+        .expires_in(),
+      900
+    );
+
+    let privy = LoginPrivy::new(PrivyLoginRequest::new("privy-tok"));
+    assert_eq!(
+      privy.encode(&codec).unwrap().path_and_query(),
+      "/v1/auth/login/privy"
+    );
+    assert_eq!(
+      privy
+        .decode(&codec, 200, session_json)
+        .unwrap()
+        .expires_in(),
+      900
+    );
+
+    let refresh = RefreshAuthSession::new(RefreshTokenRequest::new("ref1"));
+    assert_eq!(
+      refresh.encode(&codec).unwrap().path_and_query(),
+      "/v1/auth/refresh"
+    );
+    assert_eq!(
+      refresh
+        .decode(&codec, 200, session_json)
+        .unwrap()
+        .expires_in(),
+      900
+    );
+
+    // Exchange REST operations.
+    let snap_json = br#"{"slot":100,"status":{"active":true,"runningState":"active","gated":false,"withdrawalsAvailable":true},"markets":[]}"#;
+    let keys_json = br#"{"globalConfiguration":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","canonicalMint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","globalVault":"PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A","perpAssetMap":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","globalTraderIndex":[],"activeTraderBuffer":[],"withdrawQueue":"EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy"}"#;
+    let market_json = br#"{"symbol":"SOL","assetId":1,"marketPubkey":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","status":"active","tickSize":0.01,"baseLotsDecimals":2}"#;
+    let cal_json = br#"{"id":"us_equities","currentSession":"regular","isOpen":true}"#;
+    let trans_json = br#"{"nextSession":"afterHours","transitionAt":1797014400}"#;
+
+    assert_eq!(
+      GetExchangeView.encode(&codec).unwrap().path_and_query(),
+      "/v1/view/exchange"
+    );
+    assert_eq!(
+      GetExchangeView
+        .decode(&codec, 200, snap_json)
+        .unwrap()
+        .slot(),
+      SlotU64::new(100)
+    );
+    assert_eq!(
+      GetExchangeSnapshot.encode(&codec).unwrap().path_and_query(),
+      "/v1/exchange/snapshot"
+    );
+    assert_eq!(
+      GetExchangeSnapshot
+        .decode(&codec, 200, snap_json)
+        .unwrap()
+        .slot(),
+      SlotU64::new(100)
+    );
+    assert_eq!(
+      GetExchangeKeys
+        .decode(&codec, 200, keys_json)
+        .unwrap()
+        .canonical_mint(),
+      ProgramIds::CANONICAL_USDC_MINT
+    );
+    assert_eq!(
+      GetCollateralAssets
+        .decode(&codec, 200, br#"{"slot":"100","assets":[]}"#)
+        .unwrap()
+        .slot()
+        .get(),
+      100
+    );
+    assert!(ListMarkets.decode(&codec, 200, b"[]").unwrap().is_empty());
+    assert_eq!(
+      GetCommodityCalendar
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      "/v1/market/commodity-calendar"
+    );
+    assert!(
+      GetCommodityCalendar
+        .decode(&codec, 200, cal_json)
+        .unwrap()
+        .is_open()
+    );
+    assert_eq!(
+      GetNextCommodityTransition
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      "/v1/market/next-commodity-market-transition"
+    );
+    assert_eq!(
+      GetNextCommodityTransition
+        .decode(&codec, 200, trans_json)
+        .unwrap()
+        .transition_at(),
+      TimestampSec::new(1_797_014_400)
+    );
+
+    assert!(
+      GetMarket::new("   ")
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_parameter()
+    );
+    assert_eq!(
+      GetMarket::new("SOL")
+        .decode(&codec, 200, market_json)
+        .unwrap()
+        .symbol(),
+      "SOL"
+    );
+    assert!(
+      GetMarketCalendar::new("NVDA")
+        .decode(&codec, 200, cal_json)
+        .unwrap()
+        .is_open()
+    );
+    let next_cal = GetNextMarketCalendarTransition::new("NVDA");
+    assert_eq!(
+      next_cal.encode(&codec).unwrap().path_and_query(),
+      "/v1/market/NVDA/next-market-calendar-transition"
+    );
+    assert_eq!(
+      next_cal
+        .decode(&codec, 200, trans_json)
+        .unwrap()
+        .transition_at(),
+      TimestampSec::new(1_797_014_400)
+    );
+    let cal_by_id = GetMarketCalendarById::new("us_equities");
+    assert_eq!(
+      cal_by_id.encode(&codec).unwrap().path_and_query(),
+      "/v1/market-calendar/us_equities"
+    );
+    assert!(cal_by_id.decode(&codec, 200, cal_json).unwrap().is_open());
+
+    // Market REST operations.
+    let stats_json =
+      br#"{"symbol":"SOL","mark_price":180.0,"index_price":179.9,"timestamp_ms":"1797011106000"}"#;
+    let stats_arr_json = br#"[{"symbol":"SOL","mark_price":180.0,"index_price":179.9,"timestamp_ms":"1797011106000"}]"#;
+    let ob_op = GetOrderbook::new("SOL");
+    assert_eq!(
+      ob_op.encode(&codec).unwrap().path_and_query(),
+      "/v1/view/orderbook/SOL"
+    );
+    assert_eq!(
+      ob_op
+        .decode(
+          &codec,
+          200,
+          br#"{"slot":100,"symbol":"SOL","bids":[],"asks":[]}"#
+        )
+        .unwrap()
+        .slot(),
+      SlotU64::new(100)
+    );
+    assert_eq!(
+      ListMarketsStatsLatest
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      "/v1/markets/stats/latest"
+    );
+    assert_eq!(
+      ListMarketsStatsLatest
+        .decode(&codec, 200, stats_arr_json)
+        .unwrap()
+        .len(),
+      1
+    );
+    let mstats = GetMarketStats::new("SOL");
+    assert_eq!(
+      mstats.encode(&codec).unwrap().path_and_query(),
+      "/v1/market/SOL/stats"
+    );
+    assert_eq!(
+      mstats.decode(&codec, 200, stats_json).unwrap().symbol(),
+      "SOL"
+    );
+    assert_eq!(
+      GetMarketStatsLatest::new("SOL")
+        .decode(&codec, 200, stats_json)
+        .unwrap()
+        .symbol(),
+      "SOL"
+    );
+    let mark_op = GetMarkPrice::new("SOL");
+    assert_eq!(
+      mark_op.encode(&codec).unwrap().path_and_query(),
+      "/v1/market/SOL/mark-price"
+    );
+    assert_eq!(
+      mark_op
+        .decode(
+          &codec,
+          200,
+          br#"{"symbol":"SOL","markPrice":180.0,"timestamp":1797011100}"#
+        )
+        .unwrap()
+        .symbol(),
+      "SOL"
+    );
+    let ph_op = GetPriceHistory::new("SOL")
+      .with_start_ms(TimestampMs::new(1_000))
+      .with_end_ms(TimestampMs::new(2_000))
+      .with_limit(50);
+    assert_eq!(
+      ph_op.encode(&codec).unwrap().path_and_query(),
+      "/v1/prices/SOL/history?start=1000&end=2000&limit=50"
+    );
+    assert_eq!(
+      ph_op
+        .decode(
+          &codec,
+          200,
+          br#"[{"timestamp":1797011100000,"markPrice":180.0}]"#
+        )
+        .unwrap()
+        .len(),
+      1
+    );
+    let fills_op = GetTradeFills::new("SOL").with_limit(25);
+    assert_eq!(
+      fills_op.encode(&codec).unwrap().path_and_query(),
+      "/v1/trades/SOL/fills?limit=25"
+    );
+    assert_eq!(
+      fills_op
+        .decode(
+          &codec,
+          200,
+          br#"[{"symbol":"SOL","side":"bid","price":180.0,"size":1.0,"slot":100}]"#
+        )
+        .unwrap()
+        .len(),
+      1
+    );
+    let candles_op = GetCandles::new("SOL", CandleTimeframe::H1)
+      .with_from(TimestampSec::new(1_000))
+      .with_to(TimestampSec::new(2_000))
+      .with_limit(50);
+    assert_eq!(
+      candles_op.encode(&codec).unwrap().path_and_query(),
+      "/v1/candles/SOL?timeframe=1h&from=1000&to=2000&limit=50"
+    );
+    let candle_json = br#"[{"timestamp":1797011100,"open":179.0,"high":180.0,"low":178.5,"close":179.5,"volume":50.0}]"#;
+    assert_eq!(
+      candles_op.decode(&codec, 200, candle_json).unwrap().len(),
+      1
+    );
+
+    let candles_v2_op = GetCandlesV2::new("SOL", CandleTimeframe::M5)
+      .with_from(TimestampSec::new(1_000))
+      .with_to(TimestampSec::new(2_000))
+      .with_limit(50);
+    assert_eq!(
+      candles_v2_op.encode(&codec).unwrap().path_and_query(),
+      "/v1/candles_v2/SOL?timeframe=5m&from=1000&to=2000&limit=50"
+    );
+    assert_eq!(
+      candles_v2_op
+        .decode(&codec, 200, candle_json)
+        .unwrap()
+        .len(),
+      1
+    );
+
+    assert_eq!(
+      ListFundingOverview.encode(&codec).unwrap().path_and_query(),
+      "/v1/funding/overview"
+    );
+    assert_eq!(
+      ListFundingOverview
+        .decode(&codec, 200, br#"[{"symbol":"SOL","fundingRate":0.0001}]"#)
+        .unwrap()
+        .len(),
+      1
+    );
+    assert_eq!(
+      GetFundingOverview::new("SOL")
+        .decode(&codec, 200, br#"{"symbol":"SOL","fundingRate":0.0001}"#)
+        .unwrap()
+        .symbol(),
+      "SOL"
+    );
+    let fr_op = GetFundingRates::new("SOL")
+      .with_start(TimestampSec::new(1_000))
+      .with_end(TimestampSec::new(2_000))
+      .with_limit(50);
+    assert_eq!(
+      fr_op.encode(&codec).unwrap().path_and_query(),
+      "/v1/funding/SOL/rates?start=1000&end=2000&limit=50"
+    );
+    assert_eq!(
+      fr_op
+        .decode(
+          &codec,
+          200,
+          br#"[{"symbol":"SOL","fundingRate":0.0001,"timestamp":1797010800}]"#
+        )
+        .unwrap()
+        .len(),
+      1
+    );
+
+    // Trader REST operations.
+    let trader_state_json = br#"{"authority":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","traderPubkey":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","traderPdaIndex":0,"equity":1000,"collateralBalance":1000,"freeCollateral":900}"#;
+    let tv = GetTraderView::new(pk);
+    assert!(
+      tv.encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .starts_with("/v1/view/trader/")
+    );
+    assert_eq!(
+      tv.decode(&codec, 200, trader_state_json)
+        .unwrap()
+        .authority(),
+      pk
+    );
+
+    let tc = GetTraderCapabilities::new(pk);
+    assert!(
+      tc.encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .starts_with("/v1/view/trader-capabilities?authority=")
+    );
+    assert!(
+      tc.decode(
+        &codec,
+        200,
+        br#"{"authority":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","registered":true,"canTrade":true,"canWithdraw":true}"#,
+      )
+      .unwrap()
+      .registered()
+    );
+
+    let ts = GetTraderState::new(pk);
+    assert!(!ts.encode(&codec).unwrap().path_and_query().contains('?'));
+    assert_eq!(
+      ts.decode(&codec, 200, trader_state_json)
+        .unwrap()
+        .authority(),
+      pk
+    );
+
+    let twap = GetTraderTwap::new(pk).with_trader_pda_index(TraderPdaIndex::new(1));
+    assert!(
+      twap
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/twap?traderPdaIndex=1")
+    );
+    assert!(twap.decode(&codec, 200, b"[]").unwrap().is_empty());
+
+    assert!(
+      ListUserPositions::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/positions")
+    );
+    assert!(
+      ListUserPositions::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetTraderPnl::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/pnl")
+    );
+    assert_eq!(
+      GetTraderPnl::new(pk)
+        .decode(
+          &codec,
+          200,
+          br#"{"realizedPnl":10,"unrealizedPnl":5,"totalPnl":15}"#
+        )
+        .unwrap()
+        .total_pnl(),
+      Decimal::from(15_u32)
+    );
+    assert!(
+      GetTraderMarketPnl::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/pnl/markets")
+    );
+    assert!(
+      GetTraderMarketPnl::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetTraderPortfolioValues::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/portfolio-values")
+    );
+    assert!(
+      GetTraderPortfolioValues::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetUserCollateralTotals::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/collateral-totals")
+    );
+    assert_eq!(
+      GetUserCollateralTotals::new(pk)
+        .decode(
+          &codec,
+          200,
+          br#"{"totalDeposits":100,"totalWithdrawals":20,"netDeposits":80}"#
+        )
+        .unwrap()
+        .net_deposits(),
+      Decimal::from(80_u32)
+    );
+    assert!(
+      GetUserLiquidationHistory::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/liquidation-history")
+    );
+    assert!(
+      GetUserLiquidationHistory::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetTraderFundingHistory::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/funding-history")
+    );
+    assert!(
+      GetTraderFundingHistory::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetUserFundingHourly::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/funding-hourly")
+    );
+    assert!(
+      GetUserFundingHourly::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetTraderCollateralHistoryV2::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/collateral-history-v2")
+    );
+    assert!(
+      GetTraderCollateralHistoryV2::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetUserTradesV2::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/trades_v2")
+    );
+    assert!(
+      GetUserTradesV2::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetTraderTradesV2::new(pk)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/trades_v2")
+    );
+    assert!(
+      GetTraderTradesV2::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+
+    let uo = GetUserOrdersV2::new(pk)
+      .with_cursor(Utf8Bytes::from_static("c1"))
+      .with_limit(10);
+    assert!(
+      uo.encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/orders_v2?cursor=c1&limit=10")
+    );
+    assert!(
+      uo.decode(&codec, 200, br#"{"orders":[]}"#)
+        .unwrap()
+        .orders()
+        .is_empty()
+    );
+
+    let to = GetTraderOrdersV2::new(pk)
+      .with_cursor(Utf8Bytes::from_static("c2"))
+      .with_limit(20);
+    assert!(
+      to.encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/orders_v2?cursor=c2&limit=20")
+    );
+    assert!(
+      to.decode(&codec, 200, br#"{"orders":[]}"#)
+        .unwrap()
+        .orders()
+        .is_empty()
+    );
+
+    assert_eq!(
+      GetPosition::new("pos-1")
+        .decode(
+          &codec,
+          200,
+          br#"{"symbol":"SOL","side":"long","size":10,"entryPrice":170}"#
+        )
+        .unwrap()
+        .symbol(),
+      "SOL"
+    );
+    let pe = GetPositionEvents::new("pos-1");
+    assert_eq!(
+      pe.encode(&codec).unwrap().path_and_query(),
+      "/positions/pos-1/events"
+    );
+    assert!(pe.decode(&codec, 200, b"[]").unwrap().is_empty());
+    let pt = GetPositionTrades::new("pos-1");
+    assert_eq!(
+      pt.encode(&codec).unwrap().path_and_query(),
+      "/positions/pos-1/trades"
+    );
+    assert!(pt.decode(&codec, 200, b"[]").unwrap().is_empty());
+    let ps = GetPositionSeries::new("pos-1");
+    assert_eq!(
+      ps.encode(&codec).unwrap().path_and_query(),
+      "/positions/pos-1/series"
+    );
+    assert!(ps.decode(&codec, 200, b"[]").unwrap().is_empty());
+
+    assert!(
+      ListNotifications::new(pk)
+        .decode(&codec, 200, b"[]")
+        .unwrap()
+        .is_empty()
+    );
+    let ack = AckNotifications::new(pk, NotificationsAckRequest::default());
+    assert_eq!(ack.decode(&codec, 204, b"").unwrap(), Empty);
+    let ack_up = AckNotificationsUpTo::new(
+      pk,
+      NotificationsAckRequest::new().with_up_to_timestamp(TimestampMs::new(1_000)),
+    );
+    assert!(
+      ack_up
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/notifications/ack/up-to")
+    );
+    assert_eq!(ack_up.decode(&codec, 200, b"{}").unwrap(), Empty);
+
+    // IX & onboarding REST operations.
+    let tx_json = br#"{"transaction":"AQ=="}"#;
+    let limit_req = PlaceIsolatedLimitOrderRequest::new(
+      pk,
+      MarketSymbol::from_static("SOL"),
+      Side::Bid,
+      Decimal::from(150_u32),
+      Decimal::from(10_u32),
+      Decimal::from(500_u32),
+    );
+    let mkt_req = PlaceIsolatedMarketOrderRequest::new(
+      pk,
+      MarketSymbol::from_static("SOL"),
+      Side::Ask,
+      Decimal::from(5_u32),
+      Decimal::from(200_u32),
+    );
+    let cond_spec =
+      AttachedConditionalSpec::new(ConditionalOrderKind::TakeProfit, Decimal::from(200_u32));
+
+    let op_lim = BuildIsolatedLimitOrder::new(limit_req.clone());
+    assert_eq!(
+      op_lim.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_mkt = BuildIsolatedMarketOrder::new(mkt_req.clone());
+    assert_eq!(
+      op_mkt.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/place-isolated-market-order"
+    );
+    assert_eq!(
+      op_mkt.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_lim_enh = BuildIsolatedLimitOrderEnhanced::new(
+      PlaceIsolatedLimitOrderEnhancedRequest::new(limit_req.clone()),
+    );
+    assert_eq!(
+      op_lim_enh.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/place-isolated-limit-order-enhanced"
+    );
+    assert_eq!(
+      op_lim_enh
+        .decode(&codec, 200, tx_json)
+        .unwrap()
+        .transaction(),
+      Some("AQ==")
+    );
+
+    let op_mkt_enh =
+      BuildIsolatedMarketOrderEnhanced::new(PlaceIsolatedMarketOrderEnhancedRequest::new(mkt_req));
+    assert_eq!(
+      op_mkt_enh.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/place-isolated-market-order-enhanced"
+    );
+    assert_eq!(
+      op_mkt_enh
+        .decode(&codec, 200, tx_json)
+        .unwrap()
+        .transaction(),
+      Some("AQ==")
+    );
+
+    let op_lim_cond = BuildIsolatedLimitOrderWithConditionals::new(
+      PlaceIsolatedLimitOrderWithConditionalsRequest::new(limit_req),
+    );
+    assert_eq!(
+      op_lim_cond.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/place-isolated-limit-order-with-conditionals"
+    );
+    assert_eq!(
+      op_lim_cond
+        .decode(&codec, 200, tx_json)
+        .unwrap()
+        .transaction(),
+      Some("AQ==")
+    );
+
+    let op_sl = BuildStopLossOrder::new(PlaceStopLossOrderRequest::new(
+      pk,
+      MarketSymbol::from_static("SOL"),
+      Side::Ask,
+      Decimal::from(140_u32),
+    ));
+    assert_eq!(
+      op_sl.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/place-stop-loss-order"
+    );
+    assert_eq!(
+      op_sl.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_csl = BuildCancelStopLossOrder::new(CancelStopLossOrderRequest::new(
+      pk,
+      MarketSymbol::from_static("SOL"),
+      OrderSequenceNumber::new(1),
+    ));
+    assert_eq!(
+      op_csl.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/cancel-stop-loss-order"
+    );
+    assert_eq!(
+      op_csl.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_ac = BuildAttachedConditionalOrder::new(PlaceAttachedConditionalOrderRequest::new(
+      pk,
+      MarketSymbol::from_static("SOL"),
+      OrderSequenceNumber::new(1),
+      cond_spec,
+    ));
+    assert_eq!(
+      op_ac.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/place-attached-conditional-order"
+    );
+    assert_eq!(
+      op_ac.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_pc = BuildPositionConditionalOrder::new(PlacePositionConditionalOrderRequest::new(
+      pk,
+      MarketSymbol::from_static("SOL"),
+      cond_spec,
+    ));
+    assert_eq!(
+      op_pc.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/place-position-conditional-order"
+    );
+    assert_eq!(
+      op_pc.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_cc = BuildCancelConditionalOrder::new(CancelConditionalOrderRequest::new(
+      pk,
+      MarketSymbol::from_static("SOL"),
+      OrderSequenceNumber::new(2),
+    ));
+    assert_eq!(
+      op_cc.encode(&codec).unwrap().path_and_query(),
+      "/v1/ix/cancel-conditional-order"
+    );
+    assert_eq!(
+      op_cc.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_swap = BuildCollateralSwap::new(CollateralSwapRequest::new(
+      pk,
+      AssetSymbol::from_static("SOL"),
+      AssetSymbol::from_static("USDC"),
+      Decimal::from(1_u32),
+    ));
+    assert_eq!(
+      op_swap.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_reg = BuildRegisterIxs::new(BuildRegisterIxsRequest::new(pk));
+    assert_eq!(
+      op_reg.encode(&codec).unwrap().path_and_query(),
+      "/v1/exchange/build-register-ixs"
+    );
+    assert_eq!(
+      op_reg.decode(&codec, 200, tx_json).unwrap().transaction(),
+      Some("AQ==")
+    );
+
+    let op_send_reg = SendRegisterIxs::new(SendRegisterIxsRequest::new("AQ=="));
+    assert_eq!(
+      op_send_reg.encode(&codec).unwrap().path_and_query(),
+      "/v1/exchange/send-register-ixs"
+    );
+    assert_eq!(
+      op_send_reg
+        .decode(&codec, 200, sig_json.as_bytes())
+        .unwrap(),
+      Signature::ZERO
+    );
+
+    let op_act_ref = ActivateReferralTx::new(ActivateReferralTxRequest::new(
+      pk,
+      ReferralCode::from_static("REF"),
+    ));
+    assert_eq!(
+      op_act_ref.encode(&codec).unwrap().path_and_query(),
+      "/v1/referral/activate-tx"
+    );
+    assert_eq!(
+      op_act_ref
+        .decode(&codec, 200, tx_json)
+        .unwrap()
+        .transaction(),
+      Some("AQ==")
+    );
+
+    assert!(
+      CheckInvite::new(pk)
+        .decode(
+          &codec,
+          200,
+          br#"{"wallet":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","invited":true}"#,
+        )
+        .unwrap()
+        .invited()
+    );
+    let ref_perm = GetReferralActivationPermission::new(pk);
+    assert!(
+      ref_perm
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .starts_with("/v1/referral/activation-permission?wallet=")
+    );
+    assert!(
+      ref_perm
+        .decode(&codec, 200, br#"{"allowed":true}"#)
+        .unwrap()
+        .allowed()
+    );
+
+    // Solana JSON-RPC validation error & decode paths.
+    assert!(
+      GetMultipleAccounts::new(JsonRpcId::new(1), ThinVec::empty())
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_parameter()
+    );
+    let multi = GetMultipleAccounts::new(JsonRpcId::new(2), ThinVec::from_slice(&[pk]));
+    assert_eq!(
+      multi
+        .decode(
+          &codec,
+          200,
+          br#"{"jsonrpc":"2.0","id":2,"result":{"context":{"slot":100},"value":[null]}}"#,
+        )
+        .unwrap()
+        .value()
+        .len(),
+      1
+    );
+
+    let bh = GetLatestBlockhash::new(JsonRpcId::new(3)).with_commitment(Commitment::Finalized);
+    assert!(
+      String::from_utf8_lossy(bh.encode(&codec).unwrap().body().as_bytes()).contains("finalized")
+    );
+    assert_eq!(
+      bh.decode(
+        &codec,
+        200,
+        br#"{"jsonrpc":"2.0","id":3,"result":{"context":{"slot":100},"value":{"blockhash":"11111111111111111111111111111111","lastValidBlockHeight":200}}}"#,
+      )
+      .unwrap()
+      .value()
+      .last_valid_block_height(),
+      200
+    );
+
+    assert!(
+      SimulateTransaction::new(JsonRpcId::new(4), "   ")
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_parameter()
+    );
+    assert!(
+      SimulateTransaction::new(JsonRpcId::new(4), "AQ==")
+        .decode(
+          &codec,
+          200,
+          br#"{"jsonrpc":"2.0","id":4,"result":{"context":{"slot":100},"value":{"err":null}}}"#,
+        )
+        .unwrap()
+        .value()
+        .is_ok()
+    );
+
+    assert!(
+      SendTransaction::new(JsonRpcId::new(5), "")
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_parameter()
+    );
+    let send_rpc_resp = format!(r#"{{"jsonrpc":"2.0","id":5,"result":{sig_json}}}"#);
+    assert_eq!(
+      SendTransaction::new(JsonRpcId::new(5), "AQ==")
+        .decode(&codec, 200, send_rpc_resp.as_bytes())
+        .unwrap(),
+      Signature::ZERO
+    );
+
+    assert!(
+      GetSignatureStatuses::new(JsonRpcId::new(6), ThinVec::empty())
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_parameter()
+    );
+    assert_eq!(
+      GetSignatureStatuses::new(JsonRpcId::new(6), ThinVec::from_slice(&[Signature::ZERO]))
+        .decode(
+          &codec,
+          200,
+          br#"{"jsonrpc":"2.0","id":6,"result":{"context":{"slot":100},"value":[null]}}"#,
+        )
+        .unwrap()
+        .value()
+        .len(),
+      1
+    );
+  }
+
+  #[test]
+  fn ws_book_and_session_edge_cases() {
+    let codec = DefaultJsonCodec::default();
+    let mut book = L2BookState::new("SOL");
+
+    // Wrong symbol REST snapshot -> false.
+    let btc_snap: OrderbookSnapshot = codec
+      .decode_slice(br#"{"slot":500,"symbol":"BTC","bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#)
+      .unwrap();
+    assert!(!book.apply_rest_snapshot(&btc_snap));
+
+    // Orderbook WS frame: wrong symbol, valid with slotIndex+timestamp, stale slot, newer without optional fields.
+    let btc_ob: WsOrderbookMessage = codec
+      .decode_slice(br#"{"symbol":"BTC","slot":500,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#)
+      .unwrap();
+    assert!(!book.apply_orderbook(&btc_ob));
+
+    let sol_ob1: WsOrderbookMessage = codec
+      .decode_slice(
+        br#"{"symbol":"SOL","slot":500,"slotIndex":2,"timestamp":1797011100,"bids":[[180.0,5.0]],"asks":[[181.0,3.0]]}"#,
+      )
+      .unwrap();
+    assert!(book.apply_orderbook(&sol_ob1));
+    assert!(book.has_snapshot());
+    assert_eq!(book.last_slot(), SlotU64::new(500));
+    assert_eq!(book.last_slot_index(), 2);
+    assert_eq!(
+      book.last_timestamp(),
+      Some(TimestampSec::new(1_797_011_100))
+    );
+
+    let sol_ob_stale: WsOrderbookMessage = codec
+      .decode_slice(
+        br#"{"symbol":"SOL","slot":500,"slotIndex":1,"bids":[[170.0,1.0]],"asks":[[171.0,1.0]]}"#,
+      )
+      .unwrap();
+    assert!(!book.apply_orderbook(&sol_ob_stale));
+
+    let sol_ob2: WsOrderbookMessage = codec
+      .decode_slice(br#"{"symbol":"SOL","slot":501,"bids":[[180.5,4.0]],"asks":[[181.5,2.0]]}"#)
+      .unwrap();
+    assert!(book.apply_orderbook(&sol_ob2));
+    assert_eq!(book.last_slot(), SlotU64::new(501));
+    assert_eq!(book.last_slot_index(), 0);
+
+    // L2Book WS frame: wrong symbol and stale slot -> false.
+    let mut session = WsSession::new(WsSessionConfig::default());
+    let btc_l2_ev = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"l2Book","symbol":"BTC","timestamp":1797011100,"slot":600,"slotIndex":0,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#,
+        1_000,
+      )
+      .unwrap();
+    let WsEvent::Message(btc_l2_msg) = &btc_l2_ev[0] else {
+      panic!("expected l2Book message");
+    };
+    assert!(!book.apply_l2_book(btc_l2_msg.try_unwrap_l2_book_ref().unwrap().as_ref()));
+
+    let stale_l2_ev = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"l2Book","symbol":"SOL","timestamp":1797011100,"slot":499,"slotIndex":0,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#,
+        1_050,
+      )
+      .unwrap();
+    let WsEvent::Message(stale_l2_msg) = &stale_l2_ev[0] else {
+      panic!("expected l2Book message");
+    };
+    assert!(!book.apply_l2_book(stale_l2_msg.try_unwrap_l2_book_ref().unwrap().as_ref()));
+
+    // Exchange delta with market: None and wrong market symbol -> false.
+    let no_mkt_ev = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"1","slot":502,"slotIndex":0}"#,
+        1_100,
+      )
+      .unwrap();
+    let WsEvent::Message(no_mkt_msg) = &no_mkt_ev[0] else {
+      panic!("expected exchange delta");
+    };
+    assert!(
+      !book.apply_exchange_delta(
+        no_mkt_msg
+          .try_unwrap_exchange_ref()
+          .unwrap()
+          .try_unwrap_delta_ref()
+          .unwrap()
+          .as_ref()
+      )
+    );
+
+    let wrong_mkt_ev = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"2","slot":503,"slotIndex":0,"market":"BTC"}"#,
+        1_150,
+      )
+      .unwrap();
+    let WsEvent::Message(wrong_mkt_msg) = &wrong_mkt_ev[0] else {
+      panic!("expected exchange delta");
+    };
+    assert!(
+      !book.apply_exchange_delta(
+        wrong_mkt_msg
+          .try_unwrap_exchange_ref()
+          .unwrap()
+          .try_unwrap_delta_ref()
+          .unwrap()
+          .as_ref()
+      )
+    );
+
+    // Gap when auto_resubscribe is true but exchange is NOT in desired subscriptions -> no outbound!
+    let gap_no_desired = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"10","slot":510,"slotIndex":0}"#,
+        1_200,
+      )
+      .unwrap();
+    assert_eq!(gap_no_desired.len(), 2);
+    assert!(session.drain_outbound().is_empty());
+
+    // Disconnected unsubscribe removes desired without queuing outbound.
+    let ex_sub = WsSubscription::Exchange(WsExchangeSubscription::default());
+    assert!(session.subscribe(&codec, ex_sub.clone()).unwrap());
+    assert!(session.unsubscribe(&codec, &ex_sub).unwrap());
+    assert!(session.drain_outbound().is_empty());
+
+    // Connected exchange unsubscribe + subscriptionStatus unsubscribed reset sequence.
+    assert!(session.subscribe(&codec, ex_sub.clone()).unwrap());
+    let _ = session.on_connected(&codec, 2_000).unwrap();
+    let _ = session.drain_outbound();
+    let _ = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"exchange","messageType":"snapshot","snapshot":{"slot":10,"status":{"active":true,"runningState":"active","gated":false,"withdrawalsAvailable":true},"markets":[]},"sequenceNumber":"50","slot":10}"#,
+        2_050,
+      )
+      .unwrap();
+    assert_eq!(session.last_exchange_sequence(), Some(50));
+    let _ = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"subscriptionStatus","status":"unsubscribed","subscription":{"channel":"exchange"}}"#,
+        2_100,
+      )
+      .unwrap();
+    assert_eq!(session.last_exchange_sequence(), None);
+    let _ = session
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"exchange","messageType":"encodedSnapshot","encoding":"base64+zstd","payload":"AA==","sequenceNumber":"60","slot":11}"#,
+        2_150,
+      )
+      .unwrap();
+    assert_eq!(session.last_exchange_sequence(), Some(60));
+    assert!(session.unsubscribe(&codec, &ex_sub).unwrap());
+    assert_eq!(session.last_exchange_sequence(), None);
+
+    // Sequence gap with auto_resubscribe_on_exchange_gap = false queues no outbound frames.
+    let mut no_auto =
+      WsSession::new(WsSessionConfig::new().with_auto_resubscribe_on_exchange_gap(false));
+    assert!(no_auto.subscribe(&codec, ex_sub).unwrap());
+    let _ = no_auto.on_connected(&codec, 3_000).unwrap();
+    let _ = no_auto.drain_outbound();
+    let _ = no_auto
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"exchange","messageType":"encodedSnapshot","encoding":"base64+zstd","payload":"AA==","sequenceNumber":"10","slot":10}"#,
+        3_050,
+      )
+      .unwrap();
+    let gap_ev = no_auto
+      .on_text_frame(
+        &codec,
+        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"15","slot":15,"slotIndex":0}"#,
+        3_100,
+      )
+      .unwrap();
+    assert!(gap_ev[0].is_exchange_sequence_gap());
+    assert!(no_auto.drain_outbound().is_empty());
+
+    // Custom JsonCodec error & non-UTF-8 error paths in encode_client_message.
+    struct FailCodec;
+    impl JsonCodec for FailCodec {
+      fn encode_vec<T: serde::Serialize + ?Sized>(&self, _value: &T) -> Result<Vec<u8>, JsonError> {
+        Err(JsonError::new(Utf8Bytes::from_static("encode boom")))
+      }
+
+      fn decode_slice<T: serde::de::DeserializeOwned>(
+        &self,
+        _bytes: &[u8],
+      ) -> Result<T, JsonError> {
+        Err(JsonError::new(Utf8Bytes::from_static("decode boom")))
+      }
+    }
+
+    struct InvalidUtf8Codec;
+    impl JsonCodec for InvalidUtf8Codec {
+      fn encode_vec<T: serde::Serialize + ?Sized>(&self, _value: &T) -> Result<Vec<u8>, JsonError> {
+        Ok(vec![0xFF, 0xFE])
+      }
+
+      fn decode_slice<T: serde::de::DeserializeOwned>(
+        &self,
+        _bytes: &[u8],
+      ) -> Result<T, JsonError> {
+        Err(JsonError::new(Utf8Bytes::from_static("unused")))
+      }
+    }
+
+    let mut err_ws = WsSession::new(WsSessionConfig::default());
+    let _ = err_ws.on_connected(&codec, 4_000).unwrap();
+    assert!(
+      err_ws
+        .subscribe(&FailCodec, WsSubscription::AllMids)
+        .unwrap_err()
+        .is_encode()
+    );
+    assert!(
+      err_ws
+        .subscribe(&InvalidUtf8Codec, WsSubscription::SpotCollateralStats)
+        .unwrap_err()
+        .is_encode()
+    );
   }
 }
