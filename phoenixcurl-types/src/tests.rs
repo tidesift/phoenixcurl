@@ -1208,9 +1208,10 @@ mod serde_core_tests {
       serialize_display_str::<2, _, _>(&12345_u64, serde_json::value::Serializer).unwrap();
     assert_eq!(fallback, serde_json::json!("12345"));
 
-    // Scientific lossy underflow + unrepresentable overflow in Decimal::visit_f64.
-    let tiny: Decimal = serde_json::from_str("1e-29").unwrap();
-    assert!(tiny.is_zero());
+    // Scientific lossy rounding (>28 fractional digits) + underflow/overflow in Decimal::visit_f64.
+    let lossy: Decimal = serde_json::from_str("2.710505431213761e-20").unwrap();
+    assert_eq!(lossy.to_string(), "0.0000000000000000000271050543");
+    assert!(serde_json::from_str::<Decimal>("1e-29").is_err());
     assert!(serde_json::from_str::<Decimal>("1e100").is_err());
 
     // Invalid string / type error paths for custom visitors.
@@ -1407,7 +1408,7 @@ mod alloc_tests {
     for<'a> &'a str: PartialEq<T>,
   {
     for (variant, wire) in cases {
-      let wire: &'static str = *wire;
+      let wire: &'static str = wire;
       assert_str_eq(variant.as_ref(), wire);
       assert_eq!(variant.to_string(), wire);
       assert_eq!(&T::from(wire), variant);
