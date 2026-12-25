@@ -321,7 +321,10 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
       Ok(raw_response(200, STATUS_OK_JSON)),
       Ok(raw_response(200, ACCOUNT_OK_JSON)),
       Ok(raw_response(200, b"[]")),
-      Ok(raw_response(200, b"[]")),
+      Ok(raw_response(
+        200,
+        br#"{"market_id":1,"symbol":"SOL","prices":[]}"#,
+      )),
       Ok(raw_response(200, SESSION_1_JSON)),
       Ok(raw_response(200, SESSION_2_JSON)),
       Ok(raw_response(503, b"service unavailable")),
@@ -385,7 +388,7 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
     .execute_authorized(&GetPriceHistory::new("SOL"), &ext_token)
     .unwrap()
     .into_body();
-  assert!(hist.is_empty());
+  assert!(hist.prices().is_empty());
 
   // JWT session lifecycle: refresh without session -> AuthError::NoActiveSession.
   assert!(sync_client.refresh_session().unwrap_err().is_auth());
@@ -504,7 +507,10 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
     MockHttp::new(vec![
       Ok(raw_response(200, STATUS_OK_JSON)),
       Ok(raw_response(200, ACCOUNT_OK_JSON)),
-      Ok(raw_response(200, b"[]")),
+      Ok(raw_response(
+        200,
+        br#"{"market_id":1,"symbol":"SOL","prices":[]}"#,
+      )),
       Ok(raw_response(200, SESSION_1_JSON)),
       Ok(raw_response(200, SESSION_2_JSON)),
       Ok(raw_response(503, b"service unavailable")),
@@ -549,7 +555,7 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
   let price_hist_op = GetPriceHistory::new("SOL");
   let auth_fut = async_client.execute_authorized(&price_hist_op, &ext_token);
   assert_send(&auth_fut);
-  assert!(block_on(auth_fut).unwrap().into_body().is_empty());
+  assert!(block_on(auth_fut).unwrap().into_body().prices().is_empty());
 
   assert!(
     block_on(async_client.refresh_session())

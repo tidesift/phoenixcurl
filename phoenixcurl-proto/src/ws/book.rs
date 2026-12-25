@@ -1,12 +1,12 @@
 //! Deterministic L2 order book state maintained from Phoenix Eternal REST snapshots and WebSocket
-//! `l2Book`, `orderbook`, and `exchange` delta frames, backed by `tidecurl_utils::L2Book`.
+//! `l2Book` and `orderbook` frames, backed by `tidecurl_utils::L2Book`.
 
 use std::vec::Vec;
 
 use phoenixcurl_types::{
   Decimal, MarketSymbol, SlotU64, TimestampSec,
   rest::market::{OrderbookLevel, OrderbookSnapshot},
-  ws::{WsExchangeDelta, WsL2BookMessage, WsOrderbookMessage},
+  ws::{WsL2BookMessage, WsOrderbookMessage},
 };
 use tidecurl_utils::L2Book;
 
@@ -103,29 +103,6 @@ impl L2BookState {
     if msg.symbol() != &self.symbol {
       return false;
     }
-    if self.has_snapshot && (msg.slot(), msg.slot_index()) < (self.last_slot, self.last_slot_index)
-    {
-      return false;
-    }
-    self.book.replace_snapshot(
-      msg.bids().iter().map(|l| (l.price(), l.size())),
-      msg.asks().iter().map(|l| (l.price(), l.size())),
-      Decimal::is_positive,
-    );
-    self.last_slot = msg.slot();
-    self.last_slot_index = msg.slot_index();
-    self.last_timestamp = Some(msg.timestamp());
-    self.has_snapshot = true;
-    true
-  }
-
-  /// Replaces the book contents from a WebSocket `channel: "orderbook"` frame.
-  ///
-  /// Returns `false` if the frame targets a different symbol or carries a strictly older slot.
-  pub fn apply_orderbook(&mut self, msg: &WsOrderbookMessage) -> bool {
-    if msg.symbol() != &self.symbol {
-      return false;
-    }
     let idx = msg.slot_index().unwrap_or(0);
     if self.has_snapshot && (msg.slot(), idx) < (self.last_slot, self.last_slot_index) {
       return false;
@@ -137,31 +114,32 @@ impl L2BookState {
     );
     self.last_slot = msg.slot();
     self.last_slot_index = idx;
-    if let Some(ts) = msg.timestamp() {
-      self.last_timestamp = Some(ts);
-    }
+    self.last_timestamp = Some(msg.timestamp());
     self.has_snapshot = true;
     true
   }
 
-  /// Applies incremental bid/ask level updates from a sequenced `exchange` channel delta.
+  /// Replaces the book contents from a WebSocket `channel: "orderbook"` frame.
   ///
-  /// Levels with size `<= 0` remove that price level from the book. Returns `false` if the delta
-  /// does not target this book's symbol.
-  pub fn apply_exchange_delta(&mut self, delta: &WsExchangeDelta) -> bool {
-    let Some(market) = delta.market() else {
-      return false;
-    };
-    if market != &self.symbol {
+  /// Returns `false` if the frame targets a different symbol or carries a strictly older `(slot,
+  /// slot_index)` when slot metadata is present.
+  pub fn apply_orderbook(&mut self, msg: &WsOrderbookMessage) -> bool {
+    if msg.symbol() != &self.symbol {
       return false;
     }
-    self.book.apply_deltas(
-      delta.bids().iter().map(|l| (l.price(), l.size())),
-      delta.asks().iter().map(|l| (l.price(), l.size())),
+    let idx = msg.slot_index().unwrap_or(0);
+    if let Some(slot) = msg.slot() {
+      if self.has_snapshot && (slot, idx) < (self.last_slot, self.last_slot_index) {
+        return false;
+      }
+      self.last_slot = slot;
+      self.last_slot_index = idx;
+    }
+    self.book.replace_snapshot(
+      msg.bids().iter().map(|l| (l.price(), l.size())),
+      msg.asks().iter().map(|l| (l.price(), l.size())),
       Decimal::is_positive,
     );
-    self.last_slot = delta.slot();
-    self.last_slot_index = delta.slot_index();
     self.has_snapshot = true;
     true
   }

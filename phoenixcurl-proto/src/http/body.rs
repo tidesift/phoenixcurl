@@ -20,6 +20,24 @@ pub(crate) fn encode_path_with_middle_segment(prefix: &str, segment: &str, suffi
 }
 
 #[cfg(feature = "serde")]
+pub(crate) fn encode_path_with_two_segments(
+  prefix: &str,
+  first: &str,
+  middle: &str,
+  second: &str,
+  suffix: &str,
+) -> String {
+  let mut out =
+    String::with_capacity(prefix.len() + first.len() + middle.len() + second.len() + suffix.len());
+  out.push_str(prefix);
+  tidecurl_utils::http::push_percent_encoded(&mut out, first);
+  out.push_str(middle);
+  tidecurl_utils::http::push_percent_encoded(&mut out, second);
+  out.push_str(suffix);
+  out
+}
+
+#[cfg(feature = "serde")]
 pub(crate) fn validate_non_empty_segment<'a>(
   field: &'static str,
   value: &'a str,
