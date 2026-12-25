@@ -11,7 +11,6 @@ use vitrina::View;
 
 use crate::{
   ThinVec, Utf8Bytes,
-  decimal::TimestampSec,
   ids::NonceId,
   solana::{Pubkey, Signature},
 };
@@ -28,12 +27,13 @@ pub struct AuthNonce {
   /// Exact UTF-8 message bytes to Ed25519-sign.
   #[view(get(const = false))]
   message: Utf8Bytes,
-  /// Optional challenge expiration timestamp in Unix seconds.
+  /// Optional RFC 3339 challenge expiration timestamp.
+  #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  expires_at: Option<TimestampSec>,
+  expires_at: Option<Utf8Bytes>,
 }
 
 /// Request payload for `POST /v1/auth/login/wallet`.
@@ -73,13 +73,15 @@ pub struct WalletTransactionChallengeResponse {
   nonce_id: NonceId,
   /// Base64-encoded unsigned Solana memo transaction to sign.
   #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(alias = "unsigned_transaction"))]
   transaction: Utf8Bytes,
-  /// Optional challenge expiration timestamp in Unix seconds.
+  /// Optional RFC 3339 challenge expiration timestamp.
+  #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  expires_at: Option<TimestampSec>,
+  expires_at: Option<Utf8Bytes>,
 }
 
 /// Request payload for `POST /v1/auth/login/wallet/transaction`.
@@ -122,12 +124,13 @@ pub struct ServiceChallengeResponse {
   /// Exact UTF-8 message bytes to Ed25519-sign.
   #[view(get(const = false))]
   message: Utf8Bytes,
-  /// Optional expiration timestamp in Unix seconds.
+  /// Optional RFC 3339 expiration timestamp.
+  #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  expires_at: Option<TimestampSec>,
+  expires_at: Option<Utf8Bytes>,
 }
 
 /// Request payload for `POST /v1/auth/login/service`.
@@ -192,6 +195,13 @@ pub struct AuthSession {
   refresh_token: Utf8Bytes,
   /// Refresh token TTL in seconds (`604800`).
   refresh_expires_in: u64,
+  /// Optional proof-of-possession key bound to this session.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pop_key: Option<Utf8Bytes>,
 }
 
 impl fmt::Debug for AuthSession {

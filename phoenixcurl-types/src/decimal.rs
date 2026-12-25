@@ -330,8 +330,8 @@ const _: () = {
 };
 
 /// Scaled UI quantity object (`{ value, decimals, ui }`) used by Phoenix Eternal market metadata
-/// such as `afterHoursRadius`.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+/// and trader margin views.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
@@ -339,8 +339,8 @@ const _: () = {
 pub struct UiValue {
   /// Raw unscaled integer or decimal representation.
   value: Decimal,
-  /// Base-10 decimal exponent separating `value` from `ui`.
-  decimals: u8,
+  /// Signed base-10 decimal exponent separating `value` from `ui`.
+  decimals: i8,
   /// Scaled human-readable decimal representation.
   ui: Decimal,
 }

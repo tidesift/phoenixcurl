@@ -238,12 +238,20 @@ impl TriggerPriceKind {
 
 closed_str_enum_impls!(TriggerPriceKind, ParseEnumError);
 
-/// Candlestick timeframe accepted by Phoenix Eternal REST (`/v1/candles_v2/{symbol}`) and
-/// WebSocket (`candles`) endpoints.
+/// Candlestick timeframe accepted by Phoenix Eternal REST (`/v1/candles/{symbol}`,
+/// `/v1/candles_v2/{symbol}`) and WebSocket (`candles`) endpoints.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
 #[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum CandleTimeframe {
+  /// 1-second bar (`"1s"`).
+  #[view(str = "1s")]
+  #[cfg_attr(feature = "serde", serde(rename = "1s"))]
+  S1,
+  /// 5-second bar (`"5s"`).
+  #[view(str = "5s")]
+  #[cfg_attr(feature = "serde", serde(rename = "5s"))]
+  S5,
   /// 1-minute bar (`"1m"`).
   #[view(str = "1m")]
   #[cfg_attr(feature = "serde", serde(rename = "1m"))]
@@ -283,6 +291,8 @@ impl CandleTimeframe {
   #[inline]
   pub const fn as_duration(self) -> Duration {
     let secs = match self {
+      Self::S1 => 1,
+      Self::S5 => 5,
       Self::M1 => 60,
       Self::M5 => 5 * 60,
       Self::M15 => 15 * 60,
@@ -297,6 +307,8 @@ impl CandleTimeframe {
 
   fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
     match s {
+      "1s" => Ok(Self::S1),
+      "5s" => Ok(Self::S5),
       "1m" => Ok(Self::M1),
       "5m" => Ok(Self::M5),
       "15m" => Ok(Self::M15),
@@ -1186,6 +1198,8 @@ closed_str_enum_impls!(FlickerInstructionKind, ParseEnumError);
 #[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
 #[non_exhaustive]
 pub enum RunningState {
+  /// Unspecified or unknown running state (`"unknown"`).
+  Unknown,
   /// Normal active trading (`"active"`).
   Active,
   /// Trading temporarily paused (`"paused"`).
@@ -1196,6 +1210,8 @@ pub enum RunningState {
   ReduceOnly,
   /// Exchange halted (`"halted"`).
   Halted,
+  /// Exchange suspended (`"suspended"`).
+  Suspended,
   /// Scheduled or emergency maintenance (`"maintenance"`).
   Maintenance,
   /// Unrecognized wire value (rejected under `strict-serde`).
@@ -1208,11 +1224,13 @@ impl RunningState {
   #[inline]
   pub fn as_str(&self) -> &str {
     match self {
+      Self::Unknown => "unknown",
       Self::Active => "active",
       Self::Paused => "paused",
       Self::PostOnly => "postOnly",
       Self::ReduceOnly => "reduceOnly",
       Self::Halted => "halted",
+      Self::Suspended => "suspended",
       Self::Maintenance => "maintenance",
       Self::Other(s) => s.as_str(),
     }
@@ -1220,11 +1238,13 @@ impl RunningState {
 
   fn from_known_str(src: &str) -> Option<Self> {
     match src {
+      "unknown" => Some(Self::Unknown),
       "active" => Some(Self::Active),
       "paused" => Some(Self::Paused),
       "postOnly" => Some(Self::PostOnly),
       "reduceOnly" => Some(Self::ReduceOnly),
       "halted" => Some(Self::Halted),
+      "suspended" => Some(Self::Suspended),
       "maintenance" => Some(Self::Maintenance),
       _ => None,
     }
@@ -1241,6 +1261,8 @@ open_str_enum_impls!(RunningState, "an exchange running state string");
 #[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
 #[non_exhaustive]
 pub enum MarketStatus {
+  /// Newly created market not yet active (`"uninitialized"`).
+  Uninitialized,
   /// Active for normal trading (`"active"`).
   Active,
   /// Post-only mode (`"postOnly"`).
@@ -1255,6 +1277,8 @@ pub enum MarketStatus {
   Delisted,
   /// Final settlement in progress (`"settling"`).
   Settling,
+  /// Permanently tombstoned market (`"tombstoned"`).
+  Tombstoned,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -1265,6 +1289,7 @@ impl MarketStatus {
   #[inline]
   pub fn as_str(&self) -> &str {
     match self {
+      Self::Uninitialized => "uninitialized",
       Self::Active => "active",
       Self::PostOnly => "postOnly",
       Self::ReduceOnly => "reduceOnly",
@@ -1272,12 +1297,14 @@ impl MarketStatus {
       Self::Closed => "closed",
       Self::Delisted => "delisted",
       Self::Settling => "settling",
+      Self::Tombstoned => "tombstoned",
       Self::Other(s) => s.as_str(),
     }
   }
 
   fn from_known_str(src: &str) -> Option<Self> {
     match src {
+      "uninitialized" => Some(Self::Uninitialized),
       "active" => Some(Self::Active),
       "postOnly" => Some(Self::PostOnly),
       "reduceOnly" => Some(Self::ReduceOnly),
@@ -1285,6 +1312,7 @@ impl MarketStatus {
       "closed" => Some(Self::Closed),
       "delisted" => Some(Self::Delisted),
       "settling" => Some(Self::Settling),
+      "tombstoned" => Some(Self::Tombstoned),
       _ => None,
     }
   }
@@ -1312,6 +1340,8 @@ pub enum AssetClass {
   Forex,
   /// Exchange-traded fund perpetual market (`"etf"`).
   Etf,
+  /// Explicit miscellaneous asset class (`"other"`).
+  Misc,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -1327,6 +1357,7 @@ impl AssetClass {
       Self::Commodities => "commodities",
       Self::Forex => "forex",
       Self::Etf => "etf",
+      Self::Misc => "other",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -1338,6 +1369,7 @@ impl AssetClass {
       "commodities" => Some(Self::Commodities),
       "forex" => Some(Self::Forex),
       "etf" => Some(Self::Etf),
+      "other" => Some(Self::Misc),
       _ => None,
     }
   }
@@ -1373,7 +1405,7 @@ pub enum WsChannel {
   Fills,
   /// Public trades stream (`"trades"`).
   Trades,
-  /// Real-time OHLCV candle updates (`"candles"`).
+  /// Real-time OHLCV candle updates (subscriptions use `"candles"`, server pushes use `"candle"`).
   Candles,
   /// Per-market metadata/state updates (`"market"`).
   Market,
@@ -1427,7 +1459,7 @@ impl WsChannel {
       "fundingRate" => Some(Self::FundingRate),
       "fills" => Some(Self::Fills),
       "trades" => Some(Self::Trades),
-      "candles" => Some(Self::Candles),
+      "candles" | "candle" => Some(Self::Candles),
       "market" => Some(Self::Market),
       "traderState" => Some(Self::TraderState),
       "twap" => Some(Self::Twap),
@@ -1509,6 +1541,8 @@ open_str_enum_impls!(OrderType, "an order type string");
 pub enum OrderStatus {
   /// Open and resting (`"open"`).
   Open,
+  /// Active on the book (`"active"`).
+  Active,
   /// Partially filled with remaining resting quantity (`"partiallyFilled"`).
   PartiallyFilled,
   /// Completely filled (`"filled"`).
@@ -1532,6 +1566,7 @@ impl OrderStatus {
   pub fn as_str(&self) -> &str {
     match self {
       Self::Open => "open",
+      Self::Active => "active",
       Self::PartiallyFilled => "partiallyFilled",
       Self::Filled => "filled",
       Self::Cancelled => "cancelled",
@@ -1545,6 +1580,7 @@ impl OrderStatus {
   fn from_known_str(src: &str) -> Option<Self> {
     match src {
       "open" => Some(Self::Open),
+      "active" => Some(Self::Active),
       "partiallyFilled" => Some(Self::PartiallyFilled),
       "filled" => Some(Self::Filled),
       "cancelled" => Some(Self::Cancelled),
@@ -1570,6 +1606,8 @@ pub enum CollateralEventKind {
   Deposit,
   /// Collateral withdrawal (`"withdraw"`).
   Withdraw,
+  /// Collateral withdrawal (`"withdrawal"`, emitted by `/collateral-history-v2`).
+  Withdrawal,
   /// Internal subaccount transfer (`"transfer"`).
   Transfer,
   /// Spot collateral swap (`"swap"`).
@@ -1594,6 +1632,7 @@ impl CollateralEventKind {
     match self {
       Self::Deposit => "deposit",
       Self::Withdraw => "withdraw",
+      Self::Withdrawal => "withdrawal",
       Self::Transfer => "transfer",
       Self::Swap => "swap",
       Self::Funding => "funding",
@@ -1608,6 +1647,7 @@ impl CollateralEventKind {
     match src {
       "deposit" => Some(Self::Deposit),
       "withdraw" => Some(Self::Withdraw),
+      "withdrawal" => Some(Self::Withdrawal),
       "transfer" => Some(Self::Transfer),
       "swap" => Some(Self::Swap),
       "funding" => Some(Self::Funding),
@@ -1629,6 +1669,8 @@ open_str_enum_impls!(CollateralEventKind, "a collateral event kind string");
 #[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
 #[non_exhaustive]
 pub enum CalendarSessionKind {
+  /// Market open session (`"open"`).
+  Open,
   /// Regular market hours (`"regular"`).
   Regular,
   /// Pre-market extended hours (`"preMarket"`).
@@ -1651,6 +1693,7 @@ impl CalendarSessionKind {
   #[inline]
   pub fn as_str(&self) -> &str {
     match self {
+      Self::Open => "open",
       Self::Regular => "regular",
       Self::PreMarket => "preMarket",
       Self::AfterHours => "afterHours",
@@ -1663,6 +1706,7 @@ impl CalendarSessionKind {
 
   fn from_known_str(src: &str) -> Option<Self> {
     match src {
+      "open" => Some(Self::Open),
       "regular" => Some(Self::Regular),
       "preMarket" => Some(Self::PreMarket),
       "afterHours" => Some(Self::AfterHours),
@@ -1676,3 +1720,737 @@ impl CalendarSessionKind {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 open_str_enum_impls!(CalendarSessionKind, "a calendar session kind string");
+
+/// Corporate earnings reporting session (`"amc"` or `"bmo"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum EarningsTime {
+  /// After market close (`"amc"`).
+  #[view(str = "amc")]
+  #[cfg_attr(feature = "serde", serde(rename = "amc"))]
+  Amc,
+  /// Before market open (`"bmo"`).
+  #[view(str = "bmo")]
+  #[cfg_attr(feature = "serde", serde(rename = "bmo"))]
+  Bmo,
+}
+
+impl EarningsTime {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "amc" => Ok(Self::Amc),
+      "bmo" => Ok(Self::Bmo),
+      _ => Err(ParseEnumError::new("EarningsTime")),
+    }
+  }
+}
+
+closed_str_enum_impls!(EarningsTime, ParseEnumError);
+
+/// Bucket resolution accepted by PnL and portfolio-value time-series endpoints.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PnlResolution {
+  /// 1-minute bucket (`"1m"`).
+  #[view(str = "1m")]
+  #[cfg_attr(feature = "serde", serde(rename = "1m"))]
+  M1,
+  /// 5-minute bucket (`"5m"`).
+  #[view(str = "5m")]
+  #[cfg_attr(feature = "serde", serde(rename = "5m"))]
+  M5,
+  /// 15-minute bucket (`"15m"`).
+  #[view(str = "15m")]
+  #[cfg_attr(feature = "serde", serde(rename = "15m"))]
+  M15,
+  /// 1-hour bucket (`"1h"`).
+  #[view(str = "1h")]
+  #[cfg_attr(feature = "serde", serde(rename = "1h"))]
+  H1,
+  /// 4-hour bucket (`"4h"`).
+  #[view(str = "4h")]
+  #[cfg_attr(feature = "serde", serde(rename = "4h"))]
+  H4,
+  /// 1-day bucket (`"1d"`).
+  #[view(str = "1d")]
+  #[cfg_attr(feature = "serde", serde(rename = "1d"))]
+  D1,
+  /// 1-week bucket (`"1w"`).
+  #[view(str = "1w")]
+  #[cfg_attr(feature = "serde", serde(rename = "1w"))]
+  W1,
+  /// 1-month bucket (`"1M"`).
+  #[view(str = "1M")]
+  #[cfg_attr(feature = "serde", serde(rename = "1M"))]
+  Month1,
+}
+
+impl PnlResolution {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "1m" => Ok(Self::M1),
+      "5m" => Ok(Self::M5),
+      "15m" => Ok(Self::M15),
+      "1h" => Ok(Self::H1),
+      "4h" => Ok(Self::H4),
+      "1d" => Ok(Self::D1),
+      "1w" => Ok(Self::W1),
+      "1M" => Ok(Self::Month1),
+      _ => Err(ParseEnumError::new("PnlResolution")),
+    }
+  }
+}
+
+closed_str_enum_impls!(PnlResolution, ParseEnumError);
+
+/// Price-validity rule inside exchange mark-price parameters (`"ignore"`, `"require"`, or
+/// `"forbid"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum ValidationRule {
+  /// Ignore this price check (`"ignore"`).
+  #[default]
+  #[view(str = "ignore")]
+  #[cfg_attr(feature = "serde", serde(rename = "ignore"))]
+  Ignore,
+  /// Require this price check to pass (`"require"`).
+  #[view(str = "require")]
+  #[cfg_attr(feature = "serde", serde(rename = "require"))]
+  Require,
+  /// Forbid the risk action when this condition triggers (`"forbid"`).
+  #[view(str = "forbid")]
+  #[cfg_attr(feature = "serde", serde(rename = "forbid"))]
+  Forbid,
+}
+
+impl ValidationRule {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "ignore" => Ok(Self::Ignore),
+      "require" => Ok(Self::Require),
+      "forbid" => Ok(Self::Forbid),
+      _ => Err(ParseEnumError::new("ValidationRule")),
+    }
+  }
+}
+
+closed_str_enum_impls!(ValidationRule, ParseEnumError);
+
+/// Commodity / RWA market trading state (`"active"`, `"reopen"`, or `"afterHours"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum CommodityMarketState {
+  /// Regular external session active (`"active"`).
+  #[view(str = "active")]
+  #[cfg_attr(feature = "serde", serde(rename = "active"))]
+  Active,
+  /// Market reopening transition (`"reopen"`).
+  #[view(str = "reopen")]
+  #[cfg_attr(feature = "serde", serde(rename = "reopen"))]
+  Reopen,
+  /// After-hours internal pricing band active (`"afterHours"`).
+  #[view(str = "afterHours")]
+  #[cfg_attr(feature = "serde", serde(rename = "afterHours"))]
+  AfterHours,
+}
+
+impl CommodityMarketState {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "active" => Ok(Self::Active),
+      "reopen" => Ok(Self::Reopen),
+      "afterHours" => Ok(Self::AfterHours),
+      _ => Err(ParseEnumError::new("CommodityMarketState")),
+    }
+  }
+}
+
+closed_str_enum_impls!(CommodityMarketState, ParseEnumError);
+
+/// Trader subaccount margin health classification.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum RiskState {
+  /// Margin above initial requirement (`"healthy"`).
+  #[view(str = "healthy")]
+  #[cfg_attr(feature = "serde", serde(rename = "healthy"))]
+  Healthy,
+  /// Margin below initial requirement (`"unhealthy"`).
+  #[view(str = "unhealthy")]
+  #[cfg_attr(feature = "serde", serde(rename = "unhealthy"))]
+  Unhealthy,
+  /// Negative account equity (`"underwater"`).
+  #[view(str = "underwater")]
+  #[cfg_attr(feature = "serde", serde(rename = "underwater"))]
+  Underwater,
+  /// Zero collateral and zero open positions (`"zeroCollateralNoPositions"`).
+  #[view(str = "zeroCollateralNoPositions")]
+  #[cfg_attr(feature = "serde", serde(rename = "zeroCollateralNoPositions"))]
+  ZeroCollateralNoPositions,
+}
+
+impl RiskState {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "healthy" => Ok(Self::Healthy),
+      "unhealthy" => Ok(Self::Unhealthy),
+      "underwater" => Ok(Self::Underwater),
+      "zeroCollateralNoPositions" => Ok(Self::ZeroCollateralNoPositions),
+      _ => Err(ParseEnumError::new("RiskState")),
+    }
+  }
+}
+
+closed_str_enum_impls!(RiskState, ParseEnumError);
+
+/// Trader subaccount liquidation risk tier.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum RiskTier {
+  /// Safe margin headroom (`"safe"`).
+  #[view(str = "safe")]
+  #[cfg_attr(feature = "serde", serde(rename = "safe"))]
+  Safe,
+  /// Approaching risk thresholds (`"atRisk"`).
+  #[view(str = "atRisk")]
+  #[cfg_attr(feature = "serde", serde(rename = "atRisk"))]
+  AtRisk,
+  /// Open limit orders eligible for risk cancellation (`"cancellable"`).
+  #[view(str = "cancellable")]
+  #[cfg_attr(feature = "serde", serde(rename = "cancellable"))]
+  Cancellable,
+  /// Eligible for market liquidation (`"liquidatable"`).
+  #[view(str = "liquidatable")]
+  #[cfg_attr(feature = "serde", serde(rename = "liquidatable"))]
+  Liquidatable,
+  /// Eligible for backstop liquidation (`"backstopLiquidatable"`).
+  #[view(str = "backstopLiquidatable")]
+  #[cfg_attr(feature = "serde", serde(rename = "backstopLiquidatable"))]
+  BackstopLiquidatable,
+  /// High-risk liquidation tier (`"highRisk"`).
+  #[view(str = "highRisk")]
+  #[cfg_attr(feature = "serde", serde(rename = "highRisk"))]
+  HighRisk,
+}
+
+impl RiskTier {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "safe" => Ok(Self::Safe),
+      "atRisk" => Ok(Self::AtRisk),
+      "cancellable" => Ok(Self::Cancellable),
+      "liquidatable" => Ok(Self::Liquidatable),
+      "backstopLiquidatable" => Ok(Self::BackstopLiquidatable),
+      "highRisk" => Ok(Self::HighRisk),
+      _ => Err(ParseEnumError::new("RiskTier")),
+    }
+  }
+}
+
+closed_str_enum_impls!(RiskTier, ParseEnumError);
+
+/// High-level trader activity state derived from on-chain capability flags.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum TraderActivityState {
+  /// Account not yet initialized (`"uninitialized"`).
+  #[view(str = "uninitialized")]
+  #[cfg_attr(feature = "serde", serde(rename = "uninitialized"))]
+  Uninitialized,
+  /// Inactive / cold account requiring activation for resting orders (`"cold"`).
+  #[view(str = "cold")]
+  #[cfg_attr(feature = "serde", serde(rename = "cold"))]
+  Cold,
+  /// Active trader in the active-trader buffer (`"active"`).
+  #[view(str = "active")]
+  #[cfg_attr(feature = "serde", serde(rename = "active"))]
+  Active,
+  /// Restricted to risk-reducing actions (`"reduceOnly"`).
+  #[view(str = "reduceOnly")]
+  #[cfg_attr(feature = "serde", serde(rename = "reduceOnly"))]
+  ReduceOnly,
+  /// Trading frozen (`"frozen"`).
+  #[view(str = "frozen")]
+  #[cfg_attr(feature = "serde", serde(rename = "frozen"))]
+  Frozen,
+}
+
+impl TraderActivityState {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "uninitialized" => Ok(Self::Uninitialized),
+      "cold" => Ok(Self::Cold),
+      "active" => Ok(Self::Active),
+      "reduceOnly" => Ok(Self::ReduceOnly),
+      "frozen" => Ok(Self::Frozen),
+      _ => Err(ParseEnumError::new("TraderActivityState")),
+    }
+  }
+}
+
+closed_str_enum_impls!(TraderActivityState, ParseEnumError);
+
+/// Position lifecycle status (`"open"` or `"closed"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PositionStatus {
+  /// Position is currently open (`"open"`).
+  #[view(str = "open")]
+  #[cfg_attr(feature = "serde", serde(rename = "open"))]
+  Open,
+  /// Position is closed (`"closed"`).
+  #[view(str = "closed")]
+  #[cfg_attr(feature = "serde", serde(rename = "closed"))]
+  Closed,
+}
+
+impl PositionStatus {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "open" => Ok(Self::Open),
+      "closed" => Ok(Self::Closed),
+      _ => Err(ParseEnumError::new("PositionStatus")),
+    }
+  }
+}
+
+closed_str_enum_impls!(PositionStatus, ParseEnumError);
+
+/// Reason why a historical position closed.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PositionCloseReason {
+  /// Traded down to flat (`"closed"`).
+  #[view(str = "closed")]
+  #[cfg_attr(feature = "serde", serde(rename = "closed"))]
+  Closed,
+  /// Flipped directly into the opposite side (`"reversed"`).
+  #[view(str = "reversed")]
+  #[cfg_attr(feature = "serde", serde(rename = "reversed"))]
+  Reversed,
+  /// Closed by liquidation (`"liquidated"`).
+  #[view(str = "liquidated")]
+  #[cfg_attr(feature = "serde", serde(rename = "liquidated"))]
+  Liquidated,
+  /// Closed by auto-deleveraging (`"adl"`).
+  #[view(str = "adl")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl"))]
+  Adl,
+  /// Settled when the market closed (`"marketSettled"`).
+  #[view(str = "marketSettled")]
+  #[cfg_attr(feature = "serde", serde(rename = "marketSettled"))]
+  MarketSettled,
+  /// Closed by a take-profit trigger (`"takeProfit"`).
+  #[view(str = "takeProfit")]
+  #[cfg_attr(feature = "serde", serde(rename = "takeProfit"))]
+  TakeProfit,
+  /// Closed by a stop-loss trigger (`"stopLoss"`).
+  #[view(str = "stopLoss")]
+  #[cfg_attr(feature = "serde", serde(rename = "stopLoss"))]
+  StopLoss,
+}
+
+impl PositionCloseReason {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "closed" => Ok(Self::Closed),
+      "reversed" => Ok(Self::Reversed),
+      "liquidated" => Ok(Self::Liquidated),
+      "adl" => Ok(Self::Adl),
+      "marketSettled" => Ok(Self::MarketSettled),
+      "takeProfit" => Ok(Self::TakeProfit),
+      "stopLoss" => Ok(Self::StopLoss),
+      _ => Err(ParseEnumError::new("PositionCloseReason")),
+    }
+  }
+}
+
+closed_str_enum_impls!(PositionCloseReason, ParseEnumError);
+
+/// Position lifecycle event discriminator (`"open"`, `"increase"`, `"reduce"`, `"close"`,
+/// `"funding"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PositionEventKind {
+  /// Opened the position (`"open"`).
+  #[view(str = "open")]
+  #[cfg_attr(feature = "serde", serde(rename = "open"))]
+  Open,
+  /// Increased position size (`"increase"`).
+  #[view(str = "increase")]
+  #[cfg_attr(feature = "serde", serde(rename = "increase"))]
+  Increase,
+  /// Reduced position size (`"reduce"`).
+  #[view(str = "reduce")]
+  #[cfg_attr(feature = "serde", serde(rename = "reduce"))]
+  Reduce,
+  /// Closed the position (`"close"`).
+  #[view(str = "close")]
+  #[cfg_attr(feature = "serde", serde(rename = "close"))]
+  Close,
+  /// Funding settlement event (`"funding"`).
+  #[view(str = "funding")]
+  #[cfg_attr(feature = "serde", serde(rename = "funding"))]
+  Funding,
+}
+
+impl PositionEventKind {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "open" => Ok(Self::Open),
+      "increase" => Ok(Self::Increase),
+      "reduce" => Ok(Self::Reduce),
+      "close" => Ok(Self::Close),
+      "funding" => Ok(Self::Funding),
+      _ => Err(ParseEnumError::new("PositionEventKind")),
+    }
+  }
+}
+
+closed_str_enum_impls!(PositionEventKind, ParseEnumError);
+
+/// Trade action within a position's lifecycle (`"open"`, `"increase"`, `"reduce"`, `"close"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PositionTradeAction {
+  /// Opened the position (`"open"`).
+  #[view(str = "open")]
+  #[cfg_attr(feature = "serde", serde(rename = "open"))]
+  Open,
+  /// Increased position size (`"increase"`).
+  #[view(str = "increase")]
+  #[cfg_attr(feature = "serde", serde(rename = "increase"))]
+  Increase,
+  /// Reduced position size (`"reduce"`).
+  #[view(str = "reduce")]
+  #[cfg_attr(feature = "serde", serde(rename = "reduce"))]
+  Reduce,
+  /// Closed the position (`"close"`).
+  #[view(str = "close")]
+  #[cfg_attr(feature = "serde", serde(rename = "close"))]
+  Close,
+}
+
+impl PositionTradeAction {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "open" => Ok(Self::Open),
+      "increase" => Ok(Self::Increase),
+      "reduce" => Ok(Self::Reduce),
+      "close" => Ok(Self::Close),
+      _ => Err(ParseEnumError::new("PositionTradeAction")),
+    }
+  }
+}
+
+closed_str_enum_impls!(PositionTradeAction, ParseEnumError);
+
+/// Execution mechanism of a trade record (`"limit"`, `"market"`, `"liquidation"`, `"adl"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum TradeType {
+  /// Limit order fill (`"limit"`).
+  #[view(str = "limit")]
+  #[cfg_attr(feature = "serde", serde(rename = "limit"))]
+  Limit,
+  /// Market order fill (`"market"`).
+  #[view(str = "market")]
+  #[cfg_attr(feature = "serde", serde(rename = "market"))]
+  Market,
+  /// Liquidation fill (`"liquidation"`).
+  #[view(str = "liquidation")]
+  #[cfg_attr(feature = "serde", serde(rename = "liquidation"))]
+  Liquidation,
+  /// Auto-deleveraging fill (`"adl"`).
+  #[view(str = "adl")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl"))]
+  Adl,
+}
+
+impl TradeType {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "limit" => Ok(Self::Limit),
+      "market" => Ok(Self::Market),
+      "liquidation" => Ok(Self::Liquidation),
+      "adl" => Ok(Self::Adl),
+      _ => Err(ParseEnumError::new("TradeType")),
+    }
+  }
+}
+
+closed_str_enum_impls!(TradeType, ParseEnumError);
+
+/// Liquidity role in a trade (`"maker"` or `"taker"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum LiquidityRole {
+  /// Passive maker fill (`"maker"`).
+  #[view(str = "maker")]
+  #[cfg_attr(feature = "serde", serde(rename = "maker"))]
+  Maker,
+  /// Aggressive taker fill (`"taker"`).
+  #[view(str = "taker")]
+  #[cfg_attr(feature = "serde", serde(rename = "taker"))]
+  Taker,
+}
+
+impl LiquidityRole {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "maker" => Ok(Self::Maker),
+      "taker" => Ok(Self::Taker),
+      _ => Err(ParseEnumError::new("LiquidityRole")),
+    }
+  }
+}
+
+closed_str_enum_impls!(LiquidityRole, ParseEnumError);
+
+/// Sampling resolution for position history time-series endpoints.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PositionSeriesResolution {
+  /// 1-minute sampling (`"1m"`).
+  #[view(str = "1m")]
+  #[cfg_attr(feature = "serde", serde(rename = "1m"))]
+  M1,
+  /// 5-minute sampling (`"5m"`).
+  #[view(str = "5m")]
+  #[cfg_attr(feature = "serde", serde(rename = "5m"))]
+  M5,
+  /// 15-minute sampling (`"15m"`).
+  #[view(str = "15m")]
+  #[cfg_attr(feature = "serde", serde(rename = "15m"))]
+  M15,
+  /// 1-hour sampling (`"1h"`).
+  #[view(str = "1h")]
+  #[cfg_attr(feature = "serde", serde(rename = "1h"))]
+  H1,
+  /// 4-hour sampling (`"4h"`).
+  #[view(str = "4h")]
+  #[cfg_attr(feature = "serde", serde(rename = "4h"))]
+  H4,
+  /// 1-day sampling (`"1d"`).
+  #[view(str = "1d")]
+  #[cfg_attr(feature = "serde", serde(rename = "1d"))]
+  D1,
+}
+
+impl PositionSeriesResolution {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "1m" => Ok(Self::M1),
+      "5m" => Ok(Self::M5),
+      "15m" => Ok(Self::M15),
+      "1h" => Ok(Self::H1),
+      "4h" => Ok(Self::H4),
+      "1d" => Ok(Self::D1),
+      _ => Err(ParseEnumError::new("PositionSeriesResolution")),
+    }
+  }
+}
+
+closed_str_enum_impls!(PositionSeriesResolution, ParseEnumError);
+
+/// Detailed liquidation event kind (`"market_order"`, `"adl"`, or `"backstop"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum LiquidationKind {
+  /// Market-order liquidation (`"market_order"`).
+  #[view(str = "market_order")]
+  #[cfg_attr(feature = "serde", serde(rename = "market_order"))]
+  MarketOrder,
+  /// Auto-deleveraging (`"adl"`).
+  #[view(str = "adl")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl"))]
+  Adl,
+  /// Backstop liquidation (`"backstop"`).
+  #[view(str = "backstop")]
+  #[cfg_attr(feature = "serde", serde(rename = "backstop"))]
+  Backstop,
+}
+
+impl LiquidationKind {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "market_order" => Ok(Self::MarketOrder),
+      "adl" => Ok(Self::Adl),
+      "backstop" => Ok(Self::Backstop),
+      _ => Err(ParseEnumError::new("LiquidationKind")),
+    }
+  }
+}
+
+closed_str_enum_impls!(LiquidationKind, ParseEnumError);
+
+/// High-level liquidation event category (`"market"`, `"adl"`, or `"backstop"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum LiquidationType {
+  /// Market liquidation (`"market"`).
+  #[view(str = "market")]
+  #[cfg_attr(feature = "serde", serde(rename = "market"))]
+  Market,
+  /// Auto-deleveraging (`"adl"`).
+  #[view(str = "adl")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl"))]
+  Adl,
+  /// Backstop liquidation (`"backstop"`).
+  #[view(str = "backstop")]
+  #[cfg_attr(feature = "serde", serde(rename = "backstop"))]
+  Backstop,
+}
+
+impl LiquidationType {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "market" => Ok(Self::Market),
+      "adl" => Ok(Self::Adl),
+      "backstop" => Ok(Self::Backstop),
+      _ => Err(ParseEnumError::new("LiquidationType")),
+    }
+  }
+}
+
+closed_str_enum_impls!(LiquidationType, ParseEnumError);
+
+/// Role played by the queried user in a liquidation, backstop, or ADL event.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum LiquidationRole {
+  /// Liquidated trader (`"liquidatee"`).
+  #[view(str = "liquidatee")]
+  #[cfg_attr(feature = "serde", serde(rename = "liquidatee"))]
+  Liquidatee,
+  /// Backstop-liquidated trader (`"backstop_liquidatee"`).
+  #[view(str = "backstop_liquidatee")]
+  #[cfg_attr(feature = "serde", serde(rename = "backstop_liquidatee"))]
+  BackstopLiquidatee,
+  /// Closed short side in ADL (`"adl_closed_short"`).
+  #[view(str = "adl_closed_short")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl_closed_short"))]
+  AdlClosedShort,
+  /// Closed long side in ADL (`"adl_closed_long"`).
+  #[view(str = "adl_closed_long")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl_closed_long"))]
+  AdlClosedLong,
+  /// Counterparty in-profit account in ADL (`"adl_in_profit"`).
+  #[view(str = "adl_in_profit")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl_in_profit"))]
+  AdlInProfit,
+  /// ADL caller (`"adl_caller"`).
+  #[view(str = "adl_caller")]
+  #[cfg_attr(feature = "serde", serde(rename = "adl_caller"))]
+  AdlCaller,
+}
+
+impl LiquidationRole {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "liquidatee" => Ok(Self::Liquidatee),
+      "backstop_liquidatee" => Ok(Self::BackstopLiquidatee),
+      "adl_closed_short" => Ok(Self::AdlClosedShort),
+      "adl_closed_long" => Ok(Self::AdlClosedLong),
+      "adl_in_profit" => Ok(Self::AdlInProfit),
+      "adl_caller" => Ok(Self::AdlCaller),
+      _ => Err(ParseEnumError::new("LiquidationRole")),
+    }
+  }
+}
+
+closed_str_enum_impls!(LiquidationRole, ParseEnumError);
+
+/// Reason tag emitted on WebSocket `exchange` snapshot frames (`"snapshot"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum ExchangeSnapshotReason {
+  /// Standard full snapshot (`"snapshot"`).
+  #[view(str = "snapshot")]
+  #[cfg_attr(feature = "serde", serde(rename = "snapshot"))]
+  Snapshot,
+}
+
+impl ExchangeSnapshotReason {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "snapshot" => Ok(Self::Snapshot),
+      _ => Err(ParseEnumError::new("ExchangeSnapshotReason")),
+    }
+  }
+}
+
+closed_str_enum_impls!(ExchangeSnapshotReason, ParseEnumError);
+
+/// Row-level delta change discriminator on WebSocket `traderState` deltas (`"updated"` or
+/// `"closed"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum TraderStateRowChangeKind {
+  /// Row created or updated (`"updated"`).
+  #[view(str = "updated")]
+  #[cfg_attr(feature = "serde", serde(rename = "updated"))]
+  Updated,
+  /// Row closed or removed (`"closed"`).
+  #[view(str = "closed")]
+  #[cfg_attr(feature = "serde", serde(rename = "closed"))]
+  Closed,
+}
+
+impl TraderStateRowChangeKind {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "updated" => Ok(Self::Updated),
+      "closed" => Ok(Self::Closed),
+      _ => Err(ParseEnumError::new("TraderStateRowChangeKind")),
+    }
+  }
+}
+
+closed_str_enum_impls!(TraderStateRowChangeKind, ParseEnumError);
+
+/// Message discriminator inside WebSocket `traderState` frames (`"snapshot"` or `"delta"`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum TraderStateMessageType {
+  /// Full trader-state snapshot (`"snapshot"`).
+  #[view(str = "snapshot")]
+  #[cfg_attr(feature = "serde", serde(rename = "snapshot"))]
+  Snapshot,
+  /// Incremental subaccount delta (`"delta"`).
+  #[view(str = "delta")]
+  #[cfg_attr(feature = "serde", serde(rename = "delta"))]
+  Delta,
+}
+
+impl TraderStateMessageType {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "snapshot" => Ok(Self::Snapshot),
+      "delta" => Ok(Self::Delta),
+      _ => Err(ParseEnumError::new("TraderStateMessageType")),
+    }
+  }
+}
+
+closed_str_enum_impls!(TraderStateMessageType, ParseEnumError);

@@ -33,9 +33,13 @@ pub use companion::{
   HawkeyeMarginView, HawkeyeOrderQuote,
 };
 pub use exchange::{
-  CollateralAsset, CollateralAssetsResponse, CommodityMetadata, EarningsDate, ExchangeKeys,
-  ExchangeSnapshot, ExchangeStatus, LeverageTier, MarketCalendar, MarketCalendarTransition,
-  MarketInfo, MarketMetadata, RiskFactors, SplineLiquidityConfig,
+  AuthoritySet, CalendarDaySchedule, CalendarSchedule, CalendarSessionRange, CollateralAsset,
+  CollateralAssetMetadata, CollateralAssetsResponse, CommodityMetadata, EarningsDate,
+  ExchangeFeeConfig, ExchangeFundingConfig, ExchangeKeys, ExchangeMarkPriceParameters,
+  ExchangeMarketSnapshot, ExchangeSnapshot, ExchangeStateSnapshot, ExchangeStatus, ExchangeView,
+  LeverageTier, MarketCalendar, MarketCalendarSummary, MarketCalendarTransition, MarketInfo,
+  MarketMetadata, MarketPriceBand, MarketStatsSnapshot, RiskFactors, SplineLiquidityConfig,
+  SpotAssetConfig, SpotOraclePriceView,
 };
 pub use ix::{
   ActivateReferralTxRequest, AttachedConditionalSpec, BuildRegisterIxsRequest, BuildTxResponse,
@@ -47,12 +51,33 @@ pub use ix::{
   ReferralActivationPermission, SendRegisterIxsRequest,
 };
 pub use market::{
-  Candle, FundingOverview, FundingRatePoint, MarkPriceSnapshot, MarketStatsLatest, OrderbookLevel,
-  OrderbookSnapshot, PriceHistoryPoint, TradeFill,
+  Candle, CandlesV2Page, CandlesV2Response, FundingOverview, FundingOverviewPoint,
+  FundingOverviewResponse, FundingRatePoint, FundingRatesResponse, MarkPriceSnapshot,
+  MarketStatsHistoryResponse, MarketStatsLatest, MarketStatsPoint, MarketsStatsLatestResponse,
+  OrderbookLevel, OrderbookSnapshot, OrderbookSpline, OrderbookTickRegion, PriceHistoryPoint,
+  PriceHistoryResponse, SlotPrice, TradeFill, TradeFillsResponse,
 };
 pub use trader::{
-  CollateralHistoryEntry, CollateralTotals, ConditionalOrderRecord, FundingHistoryEntry,
-  LiquidationRecord, MarketPnl, Notification, NotificationsAckRequest, OrderHistoryV2, OrderRecord,
-  PnlSummary, PortfolioValuePoint, Position, PositionEvent, PositionSeriesPoint, StopLossRecord,
-  TradeRecord, TraderCapabilities, TraderState, TraderSubaccount, TwapOrderRecord,
+  AggregatedTrades, CapabilityAccess, CollateralAssetTotals, CollateralFlowTotal,
+  CollateralHistoryEntry, CollateralHistoryV2Response, CollateralTotals, ConditionalOrderRecord,
+  CooldownStatus, CurrentOrderState, FundingHistoryEntry, FundingHistoryResponse,
+  FundingHourlyEntry, FundingHourlyHistoryResponse, IntendedOrder, LiquidationHistoryResponse,
+  LiquidationRecord, MarketPnl, MarketPnlPoint, Notification, NotificationsAckRequest,
+  OrderHistoryDelta, OrderHistoryV2, OrderRecord, PlacedOrder, PnlSummary, PortfolioValuePoint,
+  PortfolioValuePosition, PortfolioValueSpotCollateral, Position, PositionEvent,
+  PositionEventsResponse, PositionListResponse, PositionSeries, PositionSeriesPoint, PositionTrade,
+  PositionTradesResponse, SpotCollateralBalanceView, StopLossRecord, TradeHistoryDelta,
+  TradeHistoryResponse, TradeKey, TradeRecord, TraderCapabilities, TraderCapabilitiesView,
+  TraderCapabilityDescriptor, TraderLimitOrder, TraderPositionView, TraderState,
+  TraderStateCapabilities, TraderStateConditionalStopLossTrigger,
+  TraderStateConditionalTakeProfitTrigger, TraderStateConditionalTrigger, TraderStateDelta,
+  TraderStateEscrowAction, TraderStateEscrowAmount, TraderStateEscrowRequest,
+  TraderStateLimitOrderGroup, TraderStateLockedDeposit, TraderStateMargin,
+  TraderStateMarketLimitOrderEvent, TraderStatePositionDelta, TraderStatePositionMargin,
+  TraderStatePositionRow, TraderStatePositionSnapshot, TraderStateSnapshotResponse,
+  TraderStateSplineDelta, TraderStateSplineRow, TraderStateSplineSnapshot,
+  TraderStateSpotCollateral, TraderStateStopLossTrigger, TraderStateSubaccountDelta,
+  TraderStateTakeProfitTrigger, TraderStateTickRegion, TraderStateTrigger, TraderStateTriggerDelta,
+  TraderStateTriggerRow, TraderStateTriggerSnapshot, TraderSubaccount, TraderView,
+  TwapAccountSnapshot, TwapCompletionEvent, TwapOrderRecord, TwapSnapshot, TwapTerminalEvent,
 };

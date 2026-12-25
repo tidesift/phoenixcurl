@@ -202,6 +202,138 @@ pub(crate) mod u128_str_or_num {
   }
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct U64StrOrNumVisitor;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Visitor<'_> for U64StrOrNumVisitor {
+  type Value = u64;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a u64 integer or base-10 decimal string")
+  }
+
+  fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+    Ok(value)
+  }
+
+  fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+    u64::try_from(value).map_err(|_| E::custom(format_args!("u64 out of range: {value}")))
+  }
+
+  fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+    value
+      .parse::<u64>()
+      .map_err(|_| E::custom(format_args!("invalid u64 string `{value}`")))
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct I64StrOrNumVisitor;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Visitor<'_> for I64StrOrNumVisitor {
+  type Value = i64;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("an i64 integer or base-10 decimal string")
+  }
+
+  fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+    Ok(value)
+  }
+
+  fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+    i64::try_from(value).map_err(|_| E::custom(format_args!("i64 out of range: {value}")))
+  }
+
+  fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+    value
+      .parse::<i64>()
+      .map_err(|_| E::custom(format_args!("invalid i64 string `{value}`")))
+  }
+}
+
+/// Serializes `u64` as a quoted base-10 JSON string (`JsSafeU64` wire contract) and deserializes
+/// either a JSON string or integer under all feature flags.
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) mod u64_str_or_num {
+  use super::*;
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serialize_display_str::<24, _, _>(value, serializer)
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    deserializer.deserialize_any(U64StrOrNumVisitor)
+  }
+}
+
+/// Optional variant of [`u64_str_or_num`] for `Option<u64>` fields.
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) mod opt_u64_str_or_num {
+  use super::*;
+
+  struct OptU64Visitor;
+
+  impl<'de> Visitor<'de> for OptU64Visitor {
+    type Value = Option<u64>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str("null, a u64 integer, or a base-10 decimal string")
+    }
+
+    fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+      Ok(None)
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+      Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+      deserializer.deserialize_any(U64StrOrNumVisitor).map(Some)
+    }
+  }
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(
+    value: &Option<u64>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    match value {
+      Some(v) => u64_str_or_num::serialize(v, serializer),
+      None => serializer.serialize_none(),
+    }
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<u64>, D::Error> {
+    deserializer.deserialize_option(OptU64Visitor)
+  }
+}
+
+/// Serializes `i64` as a quoted base-10 JSON string (`JsSafeI64` wire contract) and deserializes
+/// either a JSON string or integer under all feature flags.
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) mod i64_str_or_num {
+  use super::*;
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    serialize_display_str::<24, _, _>(value, serializer)
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    deserializer.deserialize_any(I64StrOrNumVisitor)
+  }
+}
+
 /// Owned value buffer used when a JSON object places discriminator-dependent fields before its tag
 /// (`channel`, `type`, `messageType`).
 ///
