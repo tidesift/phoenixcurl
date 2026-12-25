@@ -61,16 +61,27 @@ use phoenixcurl::{
   ws::WsClientOptions,
 };
 
-/// Polite pacing between Phoenix Eternal REST requests (well under 50% of conservative limits).
-const PHOENIX_PACE: Duration = Duration::from_millis(250);
+/// Polite pacing between Phoenix Eternal REST requests.
+///
+/// Phoenix Eternal does not publish a numeric public REST rate-limit header in its OpenAPI spec
+/// (`access-control-expose-headers: x-phoenix-ctr-hash,retry-after`). Live runs on GitHub-hosted
+/// runners observed HTTP 429 (`Retry-After: 2`) at 250 ms (~240 req/min) after ~25 sequential
+/// requests; pacing at 600 ms (~100 req/min) stays politely below that burst threshold while
+/// keeping `Retry-After` backoff for shared runner IPs.
+const PHOENIX_PACE: Duration = Duration::from_millis(600);
 /// Polite pacing for the public Solana Mainnet-Beta JSON-RPC endpoint.
+///
+/// Solana's published public RPC limit (`https://solana.com/docs/references/clusters`) is 100
+/// requests / 10 s per IP and 40 requests / 10 s per single RPC method; 500 ms (20 req / 10 s)
+/// stays at or below 50% of the stricter per-method ceiling.
 const RPC_PACE: Duration = Duration::from_millis(500);
 /// Pacing between sequential WebSocket subscription frames.
 const WS_SUB_PACE: Duration = Duration::from_millis(120);
 
-/// Minimal valid unsigned legacy Solana transaction (empty signature + zeroed message) used for
-/// read-only `simulateTransaction` with `sigVerify: false, replaceRecentBlockhash: true`.
-const UNSIGNED_SIMULATE_TX_B64: &str = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+/// Minimal valid 134-byte unsigned legacy Solana transaction (1 empty signature, header `[1, 0, 0]`,
+/// 1 zeroed account key, zeroed blockhash, 0 instructions) used for read-only `simulateTransaction`
+/// with `sigVerify: false, replaceRecentBlockhash: true`.
+const UNSIGNED_SIMULATE_TX_B64: &str = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
 fn now_millis() -> i64 {
   i64::try_from(
@@ -91,23 +102,27 @@ where
   Op: HttpOperation,
 {
   thread::sleep(pace);
-  match client.execute(op) {
-    Ok(resp) => Ok(resp.into_body()),
-    Err(HttpClientError::Decode(failed)) if failed.response().status_code() == 429 => {
-      let wait = failed
-        .response()
-        .retry_after()
-        .unwrap_or(Duration::from_secs(3))
-        .min(Duration::from_secs(10));
-      eprintln!("  [backoff] HTTP 429, sleeping {wait:?} before single retry");
-      thread::sleep(wait);
-      client
-        .execute(op)
-        .map(|resp| resp.into_body())
-        .map_err(|err| format!("{err}"))
+  for attempt in 0..3 {
+    match client.execute(op) {
+      Ok(resp) => return Ok(resp.into_body()),
+      Err(HttpClientError::Decode(failed))
+        if failed.response().status_code() == 429 && attempt < 2 =>
+      {
+        let wait = failed
+          .response()
+          .retry_after()
+          .unwrap_or(Duration::from_secs(3))
+          .min(Duration::from_secs(10));
+        eprintln!(
+          "  [backoff] HTTP 429 (attempt {}), sleeping {wait:?} before retry",
+          attempt + 1
+        );
+        thread::sleep(wait);
+      }
+      Err(err) => return Err(format!("{err}")),
     }
-    Err(err) => Err(format!("{err}")),
   }
+  unreachable!("retry loop always returns on final attempt")
 }
 
 /// Extracts candidate Base58 Solana public keys from a JSON-RPC `getTransaction` response body
@@ -458,6 +473,7 @@ fn tier0_public_rest_strict_serde() {
       &client,
       &GetCandlesV2::new(active_symbol.clone(), CandleTimeframe::H1)
         .with_from(TimestampMs::new(now_ms.saturating_sub(86_400_000)))
+        .with_to(TimestampMs::new(now_ms))
         .with_limit(5),
       PHOENIX_PACE
     )
@@ -801,23 +817,23 @@ async fn tier0_public_rest_strict_serde_async() {
     pace: Duration,
   ) -> Result<Op::Response, String> {
     tokio::time::sleep(pace).await;
-    match client.execute(op).await {
-      Ok(resp) => Ok(resp.into_body()),
-      Err(HttpClientError::Decode(failed)) if failed.response().status_code() == 429 => {
-        let wait = failed
-          .response()
-          .retry_after()
-          .unwrap_or(Duration::from_secs(3))
-          .min(Duration::from_secs(10));
-        tokio::time::sleep(wait).await;
-        client
-          .execute(op)
-          .await
-          .map(|r| r.into_body())
-          .map_err(|e| format!("{e}"))
+    for attempt in 0..3 {
+      match client.execute(op).await {
+        Ok(resp) => return Ok(resp.into_body()),
+        Err(HttpClientError::Decode(failed))
+          if failed.response().status_code() == 429 && attempt < 2 =>
+        {
+          let wait = failed
+            .response()
+            .retry_after()
+            .unwrap_or(Duration::from_secs(3))
+            .min(Duration::from_secs(10));
+          tokio::time::sleep(wait).await;
+        }
+        Err(e) => return Err(format!("{e}")),
       }
-      Err(e) => Err(format!("{e}")),
     }
+    unreachable!("retry loop always returns on final attempt")
   }
 
   macro_rules! check_async {
