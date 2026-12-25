@@ -11,6 +11,11 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ### Changed
 
+- **Breaking (`phoenixcurl`):** Preserve the full HTTP response on both successful and failed calls:
+  - `HttpClientError::Decode` now wraps `FailedResponse<DecodeError>` (re-exported from `phoenixcurl` and `phoenixcurl::http`) instead of a bare `DecodeError`, preserving the HTTP status, version, headers, and raw body bytes on decode failures.
+  - Every `SyncHttpClient` / `AsyncHttpClient` `execute*` method now returns `Result<http::Response<Op::Response>, HttpClientError<T::Error>>` (call `.into_body()` for the decoded payload); `login_wallet` and `refresh_session` now return `Result<http::Response<AuthSession>, HttpClientError<T::Error>>`, and `logout_session` returns `Result<http::Response<()>, HttpClientError<T::Error>>`.
+  - `parse_response_headers` and `apply_response_headers` now accept `&HeaderMap` instead of `&RawHttpResponse` so they work uniformly on both successful `http::Response` values and failed `FailedResponse` responses.
+  - `send_encoded()` is unchanged.
 - Migrate `phoenixcurl-proto` onto `tidecurl-utils = "0.0.1"` (`uri` and `base64` features): adopt `ValidatedEndpoint` / `EndpointUrlError`, `HttpMethod`, `CONTENT_TYPE_JSON`, `EncodedBody`, `QueryBuilder`, `HttpStatusError`, `JsonError`, `JsonCodec`, `SerdeJson`, `DefaultJsonCodec`, `SlidingWindowBudget`, `parse_retry_after_secs`, SIMD `base64::decode`, `L2Book`, `HeartbeatTracker`, `SequenceTracker`, and `SubscriptionSet`, removing duplicated protocol plumbing and the direct `serde_json` runtime dependency from `phoenixcurl-proto`.
 
 ### Added
