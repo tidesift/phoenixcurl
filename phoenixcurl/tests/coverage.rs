@@ -298,14 +298,14 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
     hdrs,
     Vec::new(),
   );
-  let parsed = parse_response_headers(&resp_with_hdrs);
+  let parsed = parse_response_headers(resp_with_hdrs.headers());
   assert_eq!(parsed.ctr_hash(), Some("hash-abc"));
   assert_eq!(parsed.retry_after(), Some(Duration::from_secs(7)));
   let mut budget = RateLimitBudget::new(RateLimitConfig::new(10, 60_000));
-  let applied = apply_response_headers(&mut budget, 1_000, &resp_with_hdrs);
+  let applied = apply_response_headers(&mut budget, 1_000, resp_with_hdrs.headers());
   assert_eq!(applied.retry_after_secs(), Some(7));
   assert_eq!(budget.remaining(1_000), 0);
-  let empty_hdrs = parse_response_headers(&raw_response(200, b""));
+  let empty_hdrs = parse_response_headers(raw_response(200, b"").headers());
   assert_eq!(empty_hdrs.ctr_hash(), None);
   assert_eq!(empty_hdrs.retry_after(), None);
 
@@ -362,25 +362,29 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
   let status = sync_client
     .execute_with_codec(&GetExchangeStatus, &DefaultJsonCodec::default())
     .unwrap();
-  assert!(status.active());
+  assert_eq!(status.status(), StatusCode::OK);
+  assert!(status.into_body().active());
 
   let acct = sync_client
     .execute(&GetAccountInfo::new(
       JsonRpcId::new(1),
       ProgramIds::PROD_GLOBAL_CONFIG,
     ))
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert_eq!(acct.context().slot(), SlotU64::new(480_290_759));
 
   let notifs = sync_client
     .execute(&ListNotifications::new(ProgramIds::PROD_PHOENIX))
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert!(notifs.is_empty());
 
   let ext_token = BearerToken::new("external-jwt").unwrap();
   let hist = sync_client
     .execute_authorized(&GetPriceHistory::new("SOL"), &ext_token)
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert!(hist.is_empty());
 
   // JWT session lifecycle: refresh without session -> AuthError::NoActiveSession.
@@ -390,25 +394,38 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
   // Wallet login installs session, refresh rotates (preserving grace token), transient 503 keeps
   // session, terminal 401 refresh_expired invalidates session, and logout clears session.
   let logged_in = sync_client.login_wallet(sample_wallet_login()).unwrap();
-  assert_eq!(logged_in.access_token(), "jwt-secret-1");
+  assert_eq!(logged_in.status(), StatusCode::OK);
+  assert_eq!(logged_in.into_body().access_token(), "jwt-secret-1");
   assert!(sync_client.session().has_session());
   assert!(!format!("{sync_client:?}").contains("jwt-secret-1"));
   assert!(!format!("{sync_client:?}").contains("ref-secret-1"));
 
   let rotated = sync_client.refresh_session().unwrap();
-  assert_eq!(rotated.access_token(), "jwt-secret-2");
+  assert_eq!(rotated.status(), StatusCode::OK);
+  assert_eq!(rotated.into_body().access_token(), "jwt-secret-2");
   assert_eq!(sync_client.bearer_token().unwrap().as_str(), "jwt-secret-2");
 
   let transient_err = sync_client.refresh_session().unwrap_err();
-  assert!(transient_err.is_decode());
+  assert!(matches!(
+    transient_err,
+    HttpClientError::Decode(ref failed)
+      if failed.response().status() == StatusCode::SERVICE_UNAVAILABLE
+        && !failed.error().is_terminal_auth_refresh_error()
+  ));
   assert!(sync_client.session().has_session());
 
   let terminal_err = sync_client.refresh_session().unwrap_err();
-  assert!(terminal_err.is_decode());
+  assert!(matches!(
+    terminal_err,
+    HttpClientError::Decode(ref failed)
+      if failed.response().status() == StatusCode::UNAUTHORIZED
+        && failed.error().is_terminal_auth_refresh_error()
+  ));
   assert!(!sync_client.session().has_session());
 
   sync_client.set_session(sample_session(SESSION_1_JSON));
-  sync_client.logout_session().unwrap();
+  let logged_out = sync_client.logout_session().unwrap();
+  assert_eq!(logged_out.status(), StatusCode::NO_CONTENT);
   assert!(!sync_client.session().has_session());
   assert!(sync_client.bearer_token().is_none());
 
@@ -430,11 +447,18 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
   assert!(rpc_err.is_decode());
   assert!(matches!(
     rpc_err,
-    HttpClientError::Decode(DecodeError::Rpc(_))
+    HttpClientError::Decode(ref failed)
+      if failed.response().status() == StatusCode::OK
+        && matches!(failed.error(), DecodeError::Rpc(_))
   ));
 
   let gw_err = sync_client.execute(&GetExchangeStatus).unwrap_err();
-  assert!(gw_err.is_decode());
+  assert!(matches!(
+    gw_err,
+    HttpClientError::Decode(ref failed)
+      if failed.response().status() == StatusCode::BAD_GATEWAY
+        && failed.response().body() == b"<html>502</html>"
+  ));
 
   // Non-ASCII BearerToken triggers HttpClientError::Options before transport I/O.
   let bad_hdr_sync = SyncHttpClient::official(Network::Mainnet, MockHttp::new(vec![]))
@@ -510,19 +534,22 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
   let codec = DefaultJsonCodec::default();
   let exec_fut = async_client.execute_with_codec(&status_op, &codec);
   assert_send(&exec_fut);
-  assert!(block_on(exec_fut).unwrap().active());
+  let status_resp = block_on(exec_fut).unwrap();
+  assert_eq!(status_resp.status(), StatusCode::OK);
+  assert!(status_resp.into_body().active());
 
   let acct2 = block_on(async_client.execute(&GetAccountInfo::new(
     JsonRpcId::new(1),
     ProgramIds::PROD_GLOBAL_CONFIG,
   )))
-  .unwrap();
+  .unwrap()
+  .into_body();
   assert_eq!(acct2.context().slot(), SlotU64::new(480_290_759));
 
   let price_hist_op = GetPriceHistory::new("SOL");
   let auth_fut = async_client.execute_authorized(&price_hist_op, &ext_token);
   assert_send(&auth_fut);
-  assert!(block_on(auth_fut).unwrap().is_empty());
+  assert!(block_on(auth_fut).unwrap().into_body().is_empty());
 
   assert!(
     block_on(async_client.refresh_session())
@@ -537,33 +564,41 @@ fn http_clients_sync_async_auth_sessions_rpc_headers_and_errors() {
 
   let login_fut = async_client.login_wallet(sample_wallet_login());
   assert_send(&login_fut);
-  assert_eq!(block_on(login_fut).unwrap().access_token(), "jwt-secret-1");
+  assert_eq!(
+    block_on(login_fut).unwrap().into_body().access_token(),
+    "jwt-secret-1"
+  );
 
   let refresh_fut = async_client.refresh_session();
   assert_send(&refresh_fut);
   assert_eq!(
-    block_on(refresh_fut).unwrap().access_token(),
+    block_on(refresh_fut).unwrap().into_body().access_token(),
     "jwt-secret-2"
   );
 
   // Transient 503 preserves session; terminal 401 refresh_expired invalidates it.
-  assert!(
-    block_on(async_client.refresh_session())
-      .unwrap_err()
-      .is_decode()
-  );
+  assert!(matches!(
+    block_on(async_client.refresh_session()).unwrap_err(),
+    HttpClientError::Decode(ref failed)
+      if failed.response().status() == StatusCode::SERVICE_UNAVAILABLE
+        && !failed.error().is_terminal_auth_refresh_error()
+  ));
   assert!(async_client.session().has_session());
-  assert!(
-    block_on(async_client.refresh_session())
-      .unwrap_err()
-      .is_decode()
-  );
+  assert!(matches!(
+    block_on(async_client.refresh_session()).unwrap_err(),
+    HttpClientError::Decode(ref failed)
+      if failed.response().status() == StatusCode::UNAUTHORIZED
+        && failed.error().is_terminal_auth_refresh_error()
+  ));
   assert!(!async_client.session().has_session());
 
   async_client.set_session(sample_session(SESSION_1_JSON));
   let logout_fut = async_client.logout_session();
   assert_send(&logout_fut);
-  block_on(logout_fut).unwrap();
+  assert_eq!(
+    block_on(logout_fut).unwrap().status(),
+    StatusCode::NO_CONTENT
+  );
   assert!(!async_client.session().has_session());
 
   assert!(

@@ -16,15 +16,18 @@ use phoenixcurl_proto::{
 use phoenixcurl_types::rest::auth::AuthSession;
 #[cfg(feature = "serde")]
 use phoenixcurl_types::rest::auth::WalletLoginRequest;
+pub use tidecurl_transport::FailedResponse;
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use tidecurl_transport::HttpClientOptions;
 #[cfg(feature = "reqwest")]
 use tidecurl_transport::ReqwestTransport;
 #[cfg(feature = "ureq")]
 use tidecurl_transport::UreqTransport;
+#[cfg(feature = "serde")]
+use tidecurl_transport::http_types::Response;
 use tidecurl_transport::{
   AsyncHttpTransport, HttpOptionsError, RawHttpRequest, RawHttpResponse, SyncHttpTransport,
-  http_types::{HeaderValue, header::CONTENT_TYPE},
+  http_types::{HeaderMap, HeaderValue, header::CONTENT_TYPE},
 };
 use vitrina::View;
 
@@ -60,9 +63,10 @@ pub enum HttpClientError<E> {
   #[error("HTTP transport failed: {0}")]
   Transport(#[source] E),
 
-  /// Decoding the HTTP response status or body failed.
+  /// Decoding the HTTP response status or body failed, retaining the full [`RawHttpResponse`]
+  /// inside [`FailedResponse`].
   #[error("failed to decode Phoenix HTTP response: {0}")]
-  Decode(#[from] DecodeError),
+  Decode(#[from] FailedResponse<DecodeError>),
 }
 
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
@@ -93,26 +97,29 @@ pub fn build_raw_request(
 }
 
 /// Parses Phoenix Eternal operational response headers (`x-phoenix-ctr-hash` and `retry-after`)
-/// from a [`RawHttpResponse`].
-pub fn parse_response_headers(response: &RawHttpResponse) -> PhoenixResponseHeaders {
+/// from an [`http::HeaderMap`](HeaderMap).
+///
+/// Works on headers from both successful
+/// [`http::Response`](tidecurl_transport::http_types::Response) values and failed
+/// [`RawHttpResponse`] values inside [`FailedResponse`].
+pub fn parse_response_headers(headers: &HeaderMap) -> PhoenixResponseHeaders {
   PhoenixResponseHeaders::parse(
-    response
-      .headers()
+    headers
       .iter()
       .filter_map(|(name, value)| value.to_str().ok().map(|val| (name.as_str(), val))),
   )
 }
 
-/// Parses Phoenix operational response headers from `response`, reconciles any `retry-after`
+/// Parses Phoenix operational response headers from `headers`, reconciles any `retry-after`
 /// backoff into `budget` at `now_ms`, and returns the parsed [`PhoenixResponseHeaders`].
 pub fn apply_response_headers(
   budget: &mut RateLimitBudget,
   now_ms: u64,
-  response: &RawHttpResponse,
+  headers: &HeaderMap,
 ) -> PhoenixResponseHeaders {
-  let headers = parse_response_headers(response);
-  budget.apply_response_headers(now_ms, &headers);
-  headers
+  let parsed = parse_response_headers(headers);
+  budget.apply_response_headers(now_ms, &parsed);
+  parsed
 }
 
 /// Synchronous Phoenix Eternal REST and Solana JSON-RPC HTTP client backed by any
@@ -297,7 +304,10 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   }
 
   /// Encodes, authorizes (when required), transmits, and decodes a typed [`HttpOperation`] using
-  /// [`DefaultJsonCodec`].
+  /// [`DefaultJsonCodec`], returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
+  ///
+  /// Call `.into_body()` on the returned [`Response`] to unwrap the decoded payload.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -307,12 +317,13 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_with_codec(operation, &DefaultJsonCodec::default())
   }
 
   /// Encodes, authorizes (when required), transmits, and decodes a typed [`HttpOperation`] using a
-  /// custom [`JsonCodec`].
+  /// custom [`JsonCodec`], returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -323,12 +334,13 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_authorized_with_codec(operation, self, codec)
   }
 
   /// Encodes, authorizes against an external [`AccessTokenSource`], transmits, and decodes a typed
-  /// [`HttpOperation`] using [`DefaultJsonCodec`].
+  /// [`HttpOperation`] using [`DefaultJsonCodec`], returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -339,12 +351,13 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     &self,
     operation: &Op,
     token_source: &S,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_authorized_with_codec(operation, token_source, &DefaultJsonCodec::default())
   }
 
   /// Encodes, authorizes against an external [`AccessTokenSource`], transmits, and decodes a typed
-  /// [`HttpOperation`] using a custom [`JsonCodec`].
+  /// [`HttpOperation`] using a custom [`JsonCodec`], returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -355,15 +368,16 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     operation: &Op,
     token_source: &S,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let mut encoded = operation.encode(codec)?;
     encoded.authorize_with(token_source)?;
     let response = self.send_encoded(&encoded)?;
-    Ok(operation.decode(codec, response.status_code(), response.body())?)
+    Ok(response.decode_with(|raw| operation.decode(codec, raw.status_code(), raw.body()))?)
   }
 
   /// Exchanges a signed wallet login challenge via `POST /v1/auth/login/wallet`, installs the
-  /// resulting [`AuthSession`] into this client's [`JwtSessionTracker`], and returns it.
+  /// resulting [`AuthSession`] into this client's [`JwtSessionTracker`], and returns the full HTTP
+  /// [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -372,14 +386,15 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn login_wallet(
     &mut self,
     request: WalletLoginRequest,
-  ) -> Result<AuthSession, HttpClientError<T::Error>> {
-    let session = self.execute(&LoginWallet::new(request))?;
-    self.set_session(session.clone());
-    Ok(session)
+  ) -> Result<Response<AuthSession>, HttpClientError<T::Error>> {
+    let response = self.execute(&LoginWallet::new(request))?;
+    self.set_session(response.body().clone());
+    Ok(response)
   }
 
   /// Rotates the active single-use refresh token via `POST /v1/auth/refresh`, moving the previous
-  /// access token into the 30-second rotation grace window.
+  /// access token into the 30-second rotation grace window and returning the full HTTP
+  /// [`Response`].
   ///
   /// Automatically invalidates the tracked session if Phoenix returns a terminal refresh error
   /// (`invalid_refresh_token`, `refresh_expired`, or `session_missing`).
@@ -388,16 +403,16 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     docsrs,
     doc(cfg(all(feature = "std", feature = "transport", feature = "serde")))
   )]
-  pub fn refresh_session(&mut self) -> Result<AuthSession, HttpClientError<T::Error>> {
+  pub fn refresh_session(&mut self) -> Result<Response<AuthSession>, HttpClientError<T::Error>> {
     let request = self.session.refresh_request()?;
     match self.execute(&RefreshAuthSession::new(request)) {
       Ok(next) => {
-        self.set_session(next.clone());
+        self.set_session(next.body().clone());
         Ok(next)
       }
       Err(err) => {
-        if let HttpClientError::Decode(ref decode_err) = err
-          && decode_err.is_terminal_auth_refresh_error()
+        if let HttpClientError::Decode(ref failed) = err
+          && failed.error().is_terminal_auth_refresh_error()
         {
           self.session.invalidate();
         }
@@ -406,18 +421,19 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     }
   }
 
-  /// Revokes the active refresh token via `POST /v1/auth/logout` and clears stored session state.
+  /// Revokes the active refresh token via `POST /v1/auth/logout`, clears stored session state, and
+  /// returns the full HTTP [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
     doc(cfg(all(feature = "std", feature = "transport", feature = "serde")))
   )]
-  pub fn logout_session(&mut self) -> Result<(), HttpClientError<T::Error>> {
+  pub fn logout_session(&mut self) -> Result<Response<()>, HttpClientError<T::Error>> {
     let request = self.session.refresh_request()?;
-    let _ = self.execute(&LogoutAuthSession::new(request))?;
+    let response = self.execute(&LogoutAuthSession::new(request))?;
     self.session.invalidate();
     self.bearer_token = None;
-    Ok(())
+    Ok(response.map(|_| ()))
   }
 }
 
@@ -607,7 +623,10 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   }
 
   /// Encodes, authorizes (when required), transmits asynchronously, and decodes a typed
-  /// [`HttpOperation`] using [`DefaultJsonCodec`].
+  /// [`HttpOperation`] using [`DefaultJsonCodec`], returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
+  ///
+  /// Call `.into_body()` on the returned [`Response`] to unwrap the decoded payload.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -617,14 +636,15 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self
       .execute_with_codec(operation, &DefaultJsonCodec::default())
       .await
   }
 
   /// Encodes, authorizes (when required), transmits asynchronously, and decodes a typed
-  /// [`HttpOperation`] using a custom [`JsonCodec`].
+  /// [`HttpOperation`] using a custom [`JsonCodec`], returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -635,14 +655,15 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self
       .execute_authorized_with_codec(operation, self, codec)
       .await
   }
 
   /// Encodes, authorizes against an external [`AccessTokenSource`], transmits asynchronously, and
-  /// decodes a typed [`HttpOperation`] using [`DefaultJsonCodec`].
+  /// decodes a typed [`HttpOperation`] using [`DefaultJsonCodec`], returning the full HTTP
+  /// [`Response`] carrying [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -653,14 +674,15 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     &self,
     operation: &Op,
     token_source: &S,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self
       .execute_authorized_with_codec(operation, token_source, &DefaultJsonCodec::default())
       .await
   }
 
   /// Encodes, authorizes against an external [`AccessTokenSource`], transmits asynchronously, and
-  /// decodes a typed [`HttpOperation`] using a custom [`JsonCodec`].
+  /// decodes a typed [`HttpOperation`] using a custom [`JsonCodec`], returning the full HTTP
+  /// [`Response`] carrying [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -675,16 +697,16 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     operation: &Op,
     token_source: &S,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let mut encoded = operation.encode(codec)?;
     encoded.authorize_with(token_source)?;
     let response = self.send_encoded(&encoded).await?;
-    Ok(operation.decode(codec, response.status_code(), response.body())?)
+    Ok(response.decode_with(|raw| operation.decode(codec, raw.status_code(), raw.body()))?)
   }
 
   /// Exchanges a signed wallet login challenge asynchronously via `POST /v1/auth/login/wallet`,
   /// installs the resulting [`AuthSession`] into this client's [`JwtSessionTracker`], and returns
-  /// it.
+  /// the full HTTP [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -693,14 +715,15 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn login_wallet(
     &mut self,
     request: WalletLoginRequest,
-  ) -> Result<AuthSession, HttpClientError<T::Error>> {
-    let session = self.execute(&LoginWallet::new(request)).await?;
-    self.set_session(session.clone());
-    Ok(session)
+  ) -> Result<Response<AuthSession>, HttpClientError<T::Error>> {
+    let response = self.execute(&LoginWallet::new(request)).await?;
+    self.set_session(response.body().clone());
+    Ok(response)
   }
 
   /// Rotates the active single-use refresh token asynchronously via `POST /v1/auth/refresh`,
-  /// moving the previous access token into the 30-second rotation grace window.
+  /// moving the previous access token into the 30-second rotation grace window and returning the
+  /// full HTTP [`Response`].
   ///
   /// Automatically invalidates the tracked session if Phoenix returns a terminal refresh error
   /// (`invalid_refresh_token`, `refresh_expired`, or `session_missing`).
@@ -709,16 +732,18 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     docsrs,
     doc(cfg(all(feature = "std", feature = "transport", feature = "serde")))
   )]
-  pub async fn refresh_session(&mut self) -> Result<AuthSession, HttpClientError<T::Error>> {
+  pub async fn refresh_session(
+    &mut self,
+  ) -> Result<Response<AuthSession>, HttpClientError<T::Error>> {
     let request = self.session.refresh_request()?;
     match self.execute(&RefreshAuthSession::new(request)).await {
       Ok(next) => {
-        self.set_session(next.clone());
+        self.set_session(next.body().clone());
         Ok(next)
       }
       Err(err) => {
-        if let HttpClientError::Decode(ref decode_err) = err
-          && decode_err.is_terminal_auth_refresh_error()
+        if let HttpClientError::Decode(ref failed) = err
+          && failed.error().is_terminal_auth_refresh_error()
         {
           self.session.invalidate();
         }
@@ -727,19 +752,19 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     }
   }
 
-  /// Revokes the active refresh token asynchronously via `POST /v1/auth/logout` and clears stored
-  /// session state.
+  /// Revokes the active refresh token asynchronously via `POST /v1/auth/logout`, clears stored
+  /// session state, and returns the full HTTP [`Response`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
     doc(cfg(all(feature = "std", feature = "transport", feature = "serde")))
   )]
-  pub async fn logout_session(&mut self) -> Result<(), HttpClientError<T::Error>> {
+  pub async fn logout_session(&mut self) -> Result<Response<()>, HttpClientError<T::Error>> {
     let request = self.session.refresh_request()?;
-    let _ = self.execute(&LogoutAuthSession::new(request)).await?;
+    let response = self.execute(&LogoutAuthSession::new(request)).await?;
     self.session.invalidate();
     self.bearer_token = None;
-    Ok(())
+    Ok(response.map(|_| ()))
   }
 }
 

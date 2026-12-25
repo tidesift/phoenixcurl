@@ -194,12 +194,12 @@ mod http_core_tests {
       HeaderValue::from_static("12"),
     );
     let resp = raw_response_with_headers(429, headers, b"{}");
-    let parsed = parse_response_headers(&resp);
+    let parsed = parse_response_headers(resp.headers());
     assert_eq!(parsed.ctr_hash(), Some("ctr-9f8e7d"));
     assert_eq!(parsed.retry_after(), Some(Duration::from_secs(12)));
 
     let mut budget = RateLimitBudget::new(RateLimitConfig::new(5, 60_000));
-    let applied = apply_response_headers(&mut budget, 1_000, &resp);
+    let applied = apply_response_headers(&mut budget, 1_000, resp.headers());
     assert_eq!(applied.ctr_hash(), Some("ctr-9f8e7d"));
     assert_eq!(budget.remaining(1_000), 0);
     assert_eq!(budget.retry_after(1_000, 1), Some(Duration::from_secs(12)));
@@ -333,12 +333,14 @@ mod transport_tests {
   use std::{collections::VecDeque, sync::Mutex};
 
   use phoenixcurl_proto::{
-    AUTHORIZATION_HEADER, BearerToken, EndpointOptions, Endpoints, HttpMethod, Network,
+    AUTHORIZATION_HEADER, BearerToken, DecodeError, EndpointOptions, Endpoints, HttpMethod,
+    Network, RateLimitBudget, RateLimitConfig,
     http::{GetAccountInfo, GetExchangeStatus, GetPriceHistory},
     ws::WsEvent,
   };
   use phoenixcurl_types::{
-    Commitment, MarketSymbol, ProgramIds, SlotU64,
+    ApiErrorCode, Commitment, MarketSymbol, NonceId, ProgramIds, Signature, SlotU64,
+    rest::auth::WalletLoginRequest,
     rpc::JsonRpcId,
     ws::{WsExchangeSubscription, WsL2BookSubscription, WsSubscription},
   };
@@ -346,11 +348,15 @@ mod transport_tests {
     AsyncHttpTransport, AsyncWsConnector, AsyncWsTransport, BoxHttpFuture, BoxWsFuture,
     RawHttpRequest, RawHttpResponse, ResolvedWsConnectOptions, SyncHttpTransport, SyncWsConnector,
     SyncWsTransport, WsFrame,
-    http_types::{HeaderMap, StatusCode, Version},
+    http_types::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode, Version},
   };
 
   use crate::{
-    http::{AsyncHttpClient, SyncHttpClient},
+    FailedResponse,
+    http::{
+      AsyncHttpClient, HttpClientError, SyncHttpClient, apply_response_headers,
+      parse_response_headers,
+    },
     ws::{AsyncWsClient, SyncWsClient, WsClientError, WsClientOptions},
   };
 
@@ -421,10 +427,14 @@ mod transport_tests {
   }
 
   fn raw_response(status: u16, body: &[u8]) -> RawHttpResponse {
+    raw_response_with_headers(status, HeaderMap::new(), body)
+  }
+
+  fn raw_response_with_headers(status: u16, headers: HeaderMap, body: &[u8]) -> RawHttpResponse {
     RawHttpResponse::new(
       StatusCode::from_u16(status).unwrap(),
       Version::HTTP_11,
-      HeaderMap::new(),
+      headers,
       body.to_vec(),
     )
   }
@@ -442,14 +452,16 @@ mod transport_tests {
     ]);
     let client = SyncHttpClient::official(Network::Mainnet, mock);
     let status = client.execute(&GetExchangeStatus).unwrap();
-    assert!(status.active());
+    assert_eq!(status.status(), StatusCode::OK);
+    assert!(status.into_body().active());
 
     let account = client
       .execute(
         &GetAccountInfo::new(JsonRpcId::new(1), ProgramIds::PROD_GLOBAL_CONFIG)
           .with_commitment(Commitment::Confirmed),
       )
-      .unwrap();
+      .unwrap()
+      .into_body();
     assert_eq!(account.context().slot(), SlotU64::new(480_290_759));
     assert_eq!(account.value().as_ref().unwrap().data().data(), "SGVsbG8=");
 
@@ -476,7 +488,8 @@ mod transport_tests {
     .unwrap()
     .with_bearer_token(BearerToken::new("jwt-live-secret").unwrap());
     let history = block_on(async_client.execute(&GetPriceHistory::new("SOL"))).unwrap();
-    assert!(history.is_empty());
+    assert_eq!(history.status(), StatusCode::OK);
+    assert!(history.into_body().is_empty());
 
     let reqs = async_client.transport().take_requests();
     assert_eq!(
@@ -486,6 +499,321 @@ mod transport_tests {
     let auth_hdr = reqs[0].headers().get(AUTHORIZATION_HEADER).unwrap();
     assert_eq!(auth_hdr.to_str().unwrap(), "Bearer jwt-live-secret");
     assert!(auth_hdr.is_sensitive());
+  }
+
+  #[test]
+  fn sync_and_async_http_clients_preserve_full_responses_and_errors() {
+    let status_body =
+      br#"{"active":true,"runningState":"active","gated":true,"withdrawalsAvailable":true}"#;
+    let rate_limit_body =
+      br#"{"error":"rate_limit_exceeded","message":"too many requests","code":429}"#;
+    let html_202 = b"<html><body>challenge</body></html>";
+    let html_200 = b"<html><body>maintenance</body></html>";
+    let html_403 = b"<html><body>403 Forbidden</body></html>";
+    let session_json = br#"{"token_type":"Bearer","access_token":"jwt-secret-1","expires_in":900,"refresh_token":"ref-secret-1","refresh_expires_in":604800}"#;
+    let refresh_expired_json = br#"{"error":"refresh_expired","message":"login again","code":401}"#;
+
+    let build_responses = || {
+      let mut h_429 = HeaderMap::new();
+      h_429.insert(
+        HeaderName::from_static("retry-after"),
+        HeaderValue::from_static("15"),
+      );
+      h_429.insert(
+        HeaderName::from_static("x-phoenix-ctr-hash"),
+        HeaderValue::from_static("ctr-429"),
+      );
+
+      let mut h_202 = HeaderMap::new();
+      h_202.insert(
+        HeaderName::from_static("content-type"),
+        HeaderValue::from_static("text/html"),
+      );
+      h_202.insert(
+        HeaderName::from_static("x-waf-action"),
+        HeaderValue::from_static("challenge"),
+      );
+
+      let mut h_200_html = HeaderMap::new();
+      h_200_html.insert(
+        HeaderName::from_static("content-type"),
+        HeaderValue::from_static("text/html"),
+      );
+
+      let mut h_403 = HeaderMap::new();
+      h_403.insert(
+        HeaderName::from_static("content-type"),
+        HeaderValue::from_static("text/html"),
+      );
+      h_403.insert(
+        HeaderName::from_static("x-edge-block"),
+        HeaderValue::from_static("geo"),
+      );
+
+      let mut h_ok = HeaderMap::new();
+      h_ok.insert(
+        HeaderName::from_static("x-phoenix-ctr-hash"),
+        HeaderValue::from_static("ctr-ok-42"),
+      );
+
+      let mut h_login = HeaderMap::new();
+      h_login.insert(
+        HeaderName::from_static("x-phoenix-ctr-hash"),
+        HeaderValue::from_static("ctr-login"),
+      );
+
+      let mut h_503 = HeaderMap::new();
+      h_503.insert(
+        HeaderName::from_static("retry-after"),
+        HeaderValue::from_static("9"),
+      );
+
+      let mut h_dead_refresh = HeaderMap::new();
+      h_dead_refresh.insert(
+        HeaderName::from_static("x-phoenix-ctr-hash"),
+        HeaderValue::from_static("ctr-dead"),
+      );
+      h_dead_refresh.insert(
+        HeaderName::from_static("set-cookie"),
+        HeaderValue::from_static("session=top-secret-cookie"),
+      );
+
+      let mut h_logout = HeaderMap::new();
+      h_logout.insert(
+        HeaderName::from_static("x-phoenix-ctr-hash"),
+        HeaderValue::from_static("ctr-logout"),
+      );
+
+      vec![
+        Ok(raw_response_with_headers(429, h_429, rate_limit_body)),
+        Ok(raw_response_with_headers(202, h_202, html_202)),
+        Ok(raw_response_with_headers(200, h_200_html, html_200)),
+        Ok(raw_response_with_headers(403, h_403, html_403)),
+        Ok(raw_response_with_headers(200, h_ok, status_body)),
+        Ok(raw_response_with_headers(200, h_login, session_json)),
+        Ok(raw_response_with_headers(
+          503,
+          h_503,
+          b"service unavailable",
+        )),
+        Ok(raw_response_with_headers(
+          401,
+          h_dead_refresh,
+          refresh_expired_json,
+        )),
+        Ok(raw_response_with_headers(
+          200,
+          HeaderMap::new(),
+          session_json,
+        )),
+        Ok(raw_response_with_headers(204, h_logout, b"")),
+      ]
+    };
+
+    let assert_429 = |err: HttpClientError<MockErr>| {
+      let HttpClientError::Decode(failed) = err else {
+        panic!("expected HttpClientError::Decode, got {err:?}");
+      };
+      let failed: FailedResponse<DecodeError> = failed;
+      assert_eq!(failed.response().status(), StatusCode::TOO_MANY_REQUESTS);
+      assert_eq!(failed.response().status_code(), 429);
+      assert_eq!(
+        failed.response().retry_after(),
+        Some(Duration::from_secs(15))
+      );
+      assert_eq!(failed.response().body(), rate_limit_body);
+      let parsed = parse_response_headers(failed.response().headers());
+      assert_eq!(parsed.ctr_hash(), Some("ctr-429"));
+      assert_eq!(parsed.retry_after(), Some(Duration::from_secs(15)));
+      let mut budget = RateLimitBudget::new(RateLimitConfig::new(5, 60_000));
+      let applied = apply_response_headers(&mut budget, 1_000, failed.response().headers());
+      assert_eq!(applied.ctr_hash(), Some("ctr-429"));
+      assert_eq!(budget.remaining(1_000), 0);
+      assert_eq!(budget.retry_after(1_000, 1), Some(Duration::from_secs(15)));
+      assert!(failed.error().is_rate_limited());
+      let api_err = failed.error().api_error().unwrap();
+      assert_eq!(api_err.error(), "rate_limit_exceeded");
+      assert_eq!(api_err.code(), Some(ApiErrorCode::RATE_LIMITED));
+      assert!(std::error::Error::source(&failed).is_some());
+      assert!(failed.to_string().contains("(HTTP 429)"));
+    };
+
+    let assert_html_202 = |err: HttpClientError<MockErr>| {
+      let HttpClientError::Decode(failed) = err else {
+        panic!("expected HttpClientError::Decode, got {err:?}");
+      };
+      assert!(failed.error().is_json());
+      assert_eq!(failed.response().status(), StatusCode::ACCEPTED);
+      assert_eq!(
+        failed.response().headers().get("content-type").unwrap(),
+        "text/html"
+      );
+      assert_eq!(
+        failed.response().headers().get("x-waf-action").unwrap(),
+        "challenge"
+      );
+      assert_eq!(failed.response().body(), html_202);
+    };
+
+    let assert_html_200 = |err: HttpClientError<MockErr>| {
+      let HttpClientError::Decode(failed) = err else {
+        panic!("expected HttpClientError::Decode, got {err:?}");
+      };
+      assert!(failed.error().is_json());
+      assert_eq!(failed.response().status(), StatusCode::OK);
+      assert_eq!(
+        failed.response().headers().get("content-type").unwrap(),
+        "text/html"
+      );
+      assert_eq!(failed.response().body(), html_200);
+    };
+
+    let assert_html_403 = |err: HttpClientError<MockErr>| {
+      let HttpClientError::Decode(failed) = err else {
+        panic!("expected HttpClientError::Decode, got {err:?}");
+      };
+      assert!(failed.error().is_http_status());
+      assert_eq!(failed.error().http_status(), Some(403));
+      assert!(failed.error().is_auth_error());
+      assert_eq!(failed.response().status(), StatusCode::FORBIDDEN);
+      assert_eq!(
+        failed.response().headers().get("x-edge-block").unwrap(),
+        "geo"
+      );
+      assert_eq!(failed.response().body(), html_403);
+    };
+
+    let assert_dead_refresh = |err: HttpClientError<MockErr>| {
+      let HttpClientError::Decode(failed) = err else {
+        panic!("expected HttpClientError::Decode, got {err:?}");
+      };
+      assert!(failed.error().is_terminal_auth_refresh_error());
+      assert_eq!(failed.response().status(), StatusCode::UNAUTHORIZED);
+      assert_eq!(
+        parse_response_headers(failed.response().headers()).ctr_hash(),
+        Some("ctr-dead")
+      );
+      let dbg = format!("{failed:?}");
+      assert!(!dbg.contains("top-secret-cookie"));
+      assert!(!format!("{:?}", failed.response()).contains("login again"));
+    };
+
+    let sample_login = || {
+      WalletLoginRequest::new(
+        ProgramIds::PROD_PHOENIX,
+        Signature::ZERO,
+        NonceId::from_static("nonce-1"),
+      )
+    };
+
+    // Sync client checks.
+    let mut sync_client =
+      SyncHttpClient::official(Network::Mainnet, MockHttp::new(build_responses()));
+    assert_429(sync_client.execute(&GetExchangeStatus).unwrap_err());
+    assert_html_202(sync_client.execute(&GetExchangeStatus).unwrap_err());
+    assert_html_200(sync_client.execute(&GetExchangeStatus).unwrap_err());
+    assert_html_403(sync_client.execute(&GetExchangeStatus).unwrap_err());
+
+    let ok_resp = sync_client.execute(&GetExchangeStatus).unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(ok_resp.version(), Version::HTTP_11);
+    assert_eq!(
+      parse_response_headers(ok_resp.headers()).ctr_hash(),
+      Some("ctr-ok-42")
+    );
+    assert!(ok_resp.into_body().active());
+
+    let login_resp = sync_client.login_wallet(sample_login()).unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    assert_eq!(
+      parse_response_headers(login_resp.headers()).ctr_hash(),
+      Some("ctr-login")
+    );
+    assert_eq!(login_resp.into_body().access_token(), "jwt-secret-1");
+    assert!(sync_client.session().has_session());
+
+    // Transient 503 preserves session and exposes Retry-After on FailedResponse.
+    let HttpClientError::Decode(transient_failed) = sync_client.refresh_session().unwrap_err()
+    else {
+      panic!("expected transient Decode error");
+    };
+    assert!(!transient_failed.error().is_terminal_auth_refresh_error());
+    assert_eq!(
+      transient_failed.response().status(),
+      StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+      transient_failed.response().retry_after(),
+      Some(Duration::from_secs(9))
+    );
+    assert!(sync_client.session().has_session());
+
+    // Terminal 401 refresh_expired reads failed.error() and invalidates session.
+    assert_dead_refresh(sync_client.refresh_session().unwrap_err());
+    assert!(!sync_client.session().has_session());
+
+    let _ = sync_client.login_wallet(sample_login()).unwrap();
+    let logout_resp: Response<()> = sync_client.logout_session().unwrap();
+    assert_eq!(logout_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+      parse_response_headers(logout_resp.headers()).ctr_hash(),
+      Some("ctr-logout")
+    );
+    assert!(!sync_client.session().has_session());
+
+    // Async client mirror.
+    let mut async_client =
+      AsyncHttpClient::official(Network::Mainnet, MockHttp::new(build_responses()));
+    assert_429(block_on(async_client.execute(&GetExchangeStatus)).unwrap_err());
+    assert_html_202(block_on(async_client.execute(&GetExchangeStatus)).unwrap_err());
+    assert_html_200(block_on(async_client.execute(&GetExchangeStatus)).unwrap_err());
+    assert_html_403(block_on(async_client.execute(&GetExchangeStatus)).unwrap_err());
+
+    let ok_resp = block_on(async_client.execute(&GetExchangeStatus)).unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(ok_resp.version(), Version::HTTP_11);
+    assert_eq!(
+      parse_response_headers(ok_resp.headers()).ctr_hash(),
+      Some("ctr-ok-42")
+    );
+    assert!(ok_resp.into_body().active());
+
+    let login_resp = block_on(async_client.login_wallet(sample_login())).unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    assert_eq!(
+      parse_response_headers(login_resp.headers()).ctr_hash(),
+      Some("ctr-login")
+    );
+    assert_eq!(login_resp.into_body().access_token(), "jwt-secret-1");
+    assert!(async_client.session().has_session());
+
+    let HttpClientError::Decode(transient_failed) =
+      block_on(async_client.refresh_session()).unwrap_err()
+    else {
+      panic!("expected transient Decode error");
+    };
+    assert!(!transient_failed.error().is_terminal_auth_refresh_error());
+    assert_eq!(
+      transient_failed.response().status(),
+      StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+      transient_failed.response().retry_after(),
+      Some(Duration::from_secs(9))
+    );
+    assert!(async_client.session().has_session());
+
+    assert_dead_refresh(block_on(async_client.refresh_session()).unwrap_err());
+    assert!(!async_client.session().has_session());
+
+    let _ = block_on(async_client.login_wallet(sample_login())).unwrap();
+    let logout_resp: Response<()> = block_on(async_client.logout_session()).unwrap();
+    assert_eq!(logout_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+      parse_response_headers(logout_resp.headers()).ctr_hash(),
+      Some("ctr-logout")
+    );
+    assert!(!async_client.session().has_session());
   }
 
   #[derive(Debug)]
