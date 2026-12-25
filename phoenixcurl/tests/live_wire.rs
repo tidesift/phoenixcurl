@@ -49,14 +49,13 @@ use phoenixcurl::{
   types::{
     CandleTimeframe, Commitment, MarketCalendarId, MarketSymbol, PnlResolution, PositionId,
     PositionSeriesResolution, ProgramIds, Pubkey, Signature, ThinVec, TimestampMs, TraderPdaIndex,
-    Utf8Bytes,
+    Utf8Bytes, WsEncoding,
     rest::exchange::ExchangeKeys,
     rpc::JsonRpcId,
     ws::{
-      WsCandlesSubscription, WsEncoding, WsExchangeMessage, WsExchangeSubscription,
-      WsFillsSubscription, WsL2BookSubscription, WsMarketStatsV2Subscription,
-      WsOptionalSymbolSubscription, WsOrderbookSubscription, WsServerMessage, WsSubscription,
-      WsTraderSubscription,
+      WsCandlesSubscription, WsExchangeMessage, WsExchangeSubscription, WsFillsSubscription,
+      WsL2BookSubscription, WsMarketStatsV2Subscription, WsOptionalSymbolSubscription,
+      WsOrderbookSubscription, WsServerMessage, WsSubscription, WsTraderSubscription,
     },
   },
   ws::WsClientOptions,

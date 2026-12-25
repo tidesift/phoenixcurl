@@ -1360,7 +1360,7 @@ mod serde_tests {
         .decode(
           &codec,
           200,
-          br#"{"market_id":1,"symbol":"SOL","prices":[{"timestamp":"2026-12-25T14:00:00Z","mark_price":180.0}]}"#
+          br#"{"market_id":1,"symbol":"SOL","prices":[{"timestamp":"2026-12-25T14:00:00Z","mark_price":180.0,"sequence_number":1}]}"#
         )
         .unwrap()
         .prices()

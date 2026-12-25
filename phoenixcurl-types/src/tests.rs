@@ -1815,8 +1815,8 @@ mod serde_full_tests {
           "assetClass": "equities",
           "name": "NVIDIA",
           "tokensXyzAssetId": null,
-          "earningsDatesV2": [{"date": "2026-11-18", "time": "afterMarketClose"}],
-          "calendar": {"id": "us_equities_extended", "kind": "equities"}
+          "earningsDatesV2": [{"date": "2026-11-18", "time": "amc"}],
+          "calendar": {"id": "us_equities_extended", "description": "US Equities Extended", "calendarUri": "https://cdn.phoenix.trade/cal.json", "contentSha256": "abc123"}
         },
         "marketPubkey": "phDEVv4w6BcfkLrLNeXr8HhhgQxnxziVGXpGPcaadMf",
         "splinePubkey": "RiSeVw3ZjNfsaXPRb4mgaqYaEEt41pNNJoDvVh7pgQj",
@@ -3321,7 +3321,7 @@ mod serde_full_tests {
     assert_eq!(msh.stats().len(), 1);
 
     let ph: PriceHistoryResponse = serde_json::from_str(
-      r#"{"market_id":1,"symbol":"SOL","timeframe":"1m","prices":[{"timestamp":"2026-12-25T13:58:23Z","mark_price":61.67,"spot_price":61.66,"slot":485822182}]}"#,
+      r#"{"market_id":1,"symbol":"SOL","timeframe":"1m","prices":[{"timestamp":"2026-12-25T13:58:23Z","mark_price":61.67,"sequence_number":1001,"exchange_spot_price":61.66}]}"#,
     )
     .unwrap();
     assert_eq!(ph.prices().len(), 1);
