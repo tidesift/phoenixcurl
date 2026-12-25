@@ -3521,7 +3521,8 @@ mod serde_full_tests {
         .unwrap(),
       pc
     );
-    assert_eq!(EarningsTime::BeforeMarketOpen.as_str(), "beforeMarketOpen");
+    assert_eq!(EarningsTime::Bmo.as_str(), "bmo");
+    assert_eq!(EarningsTime::Amc.as_str(), "amc");
     assert_eq!(PnlResolution::Month1.as_str(), "1M");
     assert_eq!(ValidationRule::Forbid.as_str(), "forbid");
     assert_eq!(PositionCloseReason::Reversed.as_str(), "reversed");

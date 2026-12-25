@@ -1194,11 +1194,12 @@ closed_str_enum_impls!(FlickerInstructionKind, ParseEnumError);
 /// Global exchange operational state returned by `GET /v1/view/exchange/status`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, View)]
 #[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
 #[non_exhaustive]
 pub enum RunningState {
   /// Unspecified or unknown running state (`"unknown"`).
+  #[default]
   Unknown,
   /// Normal active trading (`"active"`).
   Active,

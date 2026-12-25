@@ -1487,7 +1487,7 @@ const _: () = {
         Self::MarketMetadataUpdated(op) => {
           map.serialize_entry("kind", "marketMetadataUpdated")?;
           map.serialize_entry("symbol", op.symbol())?;
-          map.serialize_entry("metadata", op.metadata())?;
+          map.serialize_entry("metadata", &op.metadata())?;
         }
         Self::Other(k) => {
           map.serialize_entry("kind", k)?;

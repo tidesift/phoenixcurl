@@ -204,8 +204,21 @@ fn discover_live_trader(
       false,
       1,
     );
-    let Ok(raw_resp) = client.send_encoded(&req) else {
-      continue;
+    let raw_resp = match client.send_encoded(&req) {
+      Ok(resp) if resp.status_code() == 429 => {
+        let wait = resp
+          .retry_after()
+          .unwrap_or(Duration::from_secs(3))
+          .min(Duration::from_secs(10));
+        eprintln!("  [backoff] getTransaction HTTP 429, sleeping {wait:?} before single retry");
+        thread::sleep(wait);
+        match client.send_encoded(&req) {
+          Ok(retry) => retry,
+          Err(_) => continue,
+        }
+      }
+      Ok(resp) => resp,
+      Err(_) => continue,
     };
     if raw_resp.status_code() != 200 {
       continue;
@@ -1095,7 +1108,25 @@ fn tier0_public_ws_sync_strict_serde() {
 #[ignore = "live mainnet network test (run via live-public workflow or --ignored)"]
 #[tokio::test]
 async fn tier0_public_ws_async_strict_serde() {
-  let symbol = MarketSymbol::from_static("SOL");
+  #[cfg(feature = "reqwest")]
+  let discovered_markets = ReqwestHttpClient::mainnet()
+    .execute(&ListMarkets)
+    .await
+    .ok()
+    .map(|resp| resp.into_body());
+  #[cfg(not(feature = "reqwest"))]
+  let discovered_markets =
+    execute_paced(&UreqHttpClient::mainnet(), &ListMarkets, PHOENIX_PACE).ok();
+  let symbol = discovered_markets
+    .as_ref()
+    .and_then(|mkts| {
+      mkts
+        .iter()
+        .find(|m| m.symbol() == "SOL" && m.market_status().as_str() == "active")
+        .or_else(|| mkts.iter().find(|m| m.market_status().as_str() == "active"))
+        .map(|m| m.symbol().clone())
+    })
+    .unwrap_or_else(|| MarketSymbol::from_static("SOL"));
   let mut ws = TokioTungsteniteWsClient::connect_default(&WsClientOptions::mainnet())
     .await
     .expect("connect Phoenix mainnet WS (async)");
