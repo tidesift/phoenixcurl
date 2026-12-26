@@ -609,37 +609,39 @@ pub struct SendRegisterIxsRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct InviteCheckResponse {
-  /// Queried wallet public key.
-  wallet: Pubkey,
-  /// Whether this wallet is authorized to onboard while gated.
-  invited: bool,
-  /// Optional active referral code linked to the wallet.
-  #[cfg_attr(
-    feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
-  )]
-  referral_code: Option<ReferralCode>,
-}
-
-/// Response payload for `GET /v1/referral/activation-permission`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
-#[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
-pub struct ReferralActivationPermission {
-  /// Whether the wallet can activate a referral code via `/v1/referral/activate-tx`.
-  allowed: bool,
-  /// Optional explanation when activation is disallowed.
+  /// Whether this wallet is whitelisted to onboard while the exchange is gated.
+  whitelisted: bool,
+  /// Optional RFC 3339 timestamp when the wallet was whitelisted.
   #[view(get(const = false))]
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
-  reason: Option<Utf8Bytes>,
+  whitelisted_at: Option<Utf8Bytes>,
+  /// Optional invite or referral code used during onboarding.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  invite_code_used: Option<ReferralCode>,
+}
+
+/// Response payload for `GET /v1/referral/activation-permission`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct ReferralActivationPermission {
+  /// Authorized trader onboarder public key.
+  trader_onboarder: Pubkey,
+  /// Exchange risk authority public key.
+  risk_authority: Pubkey,
+  /// On-chain permission account public key authorizing referral activation.
+  permission_account: Pubkey,
 }
 
 /// Request payload for `POST /v1/referral/activate-tx`.

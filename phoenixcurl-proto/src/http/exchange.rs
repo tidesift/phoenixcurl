@@ -3,8 +3,8 @@
 use phoenixcurl_types::{
   MarketCalendarId, MarketSymbol, ThinVec,
   rest::exchange::{
-    CollateralAssetsResponse, ExchangeKeys, ExchangeSnapshot, ExchangeStatus, MarketCalendar,
-    MarketCalendarTransition, MarketInfo,
+    CollateralAssetsResponse, ExchangeKeys, ExchangeSnapshot, ExchangeStatus, ExchangeView,
+    MarketCalendar, MarketCalendarTransition, MarketInfo,
   },
 };
 use vitrina::View;
@@ -59,10 +59,10 @@ macro_rules! simple_get_op {
 }
 
 simple_get_op!(
-  /// `GET /v1/view/exchange` — fetches the full public exchange view snapshot.
+  /// `GET /v1/view/exchange` — fetches the full public exchange view (`keys` and `markets`).
   GetExchangeView,
   "/v1/view/exchange",
-  ExchangeSnapshot
+  ExchangeView
 );
 
 simple_get_op!(

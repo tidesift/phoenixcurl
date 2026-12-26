@@ -23,7 +23,7 @@ use crate::http::operation::HttpOperation;
 use crate::{
   error::{DecodeError, EncodeError},
   http::{
-    body::{EncodedBody, QueryBuilder, encode_path_with_segment},
+    body::{EncodedBody, encode_path_with_segment},
     codec::{JsonCodec, decode_phoenix_response},
     operation::EncodedRequest,
   },
@@ -243,26 +243,20 @@ impl HttpOperation for CheckInvite {
   }
 }
 
-/// `GET /v1/referral/activation-permission` — checks whether a wallet can activate a referral code.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
-#[view(view = copy, new(const, attrs(inline)), get(const, attrs(inline)))]
-pub struct GetReferralActivationPermission {
-  /// Wallet authority public key.
-  wallet: Pubkey,
-}
+/// `GET /v1/referral/activation-permission` — fetches the on-chain accounts required for referral
+/// activation permissions.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Hash)]
+pub struct GetReferralActivationPermission;
 
 impl HttpOperation for GetReferralActivationPermission {
   type Response = ReferralActivationPermission;
 
   #[cfg(feature = "serde")]
   fn encode<C: JsonCodec>(&self, _codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let mut qb = QueryBuilder::new();
-    let key = self.wallet.to_string();
-    qb.push_str("wallet", &key);
     Ok(EncodedRequest::new(
       Self::SURFACE,
       HttpMethod::Get,
-      qb.finish("/v1/referral/activation-permission"),
+      "/v1/referral/activation-permission",
       EncodedBody::Empty,
       Self::REQUIRES_AUTH,
       Self::WEIGHT,

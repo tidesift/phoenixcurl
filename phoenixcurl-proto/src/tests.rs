@@ -514,8 +514,8 @@ mod serde_tests {
 
   use phoenixcurl_types::{
     AssetSymbol, CandleTimeframe, Commitment, ConditionalOrderKind, Decimal, Empty, MarketSymbol,
-    NonceId, OrderSequenceNumber, ProgramIds, ReferralCode, Side, Signature, SlotU64, ThinVec,
-    TimestampMs, TimestampSec, TraderPdaIndex, Utf8Bytes,
+    NonceId, OrderSequenceNumber, PnlResolution, ProgramIds, ReferralCode, Side, Signature,
+    SlotU64, ThinVec, TimestampMs, TimestampSec, TraderPdaIndex, Utf8Bytes,
     rest::{
       auth::{
         AuthSession, PrivyLoginRequest, RefreshTokenRequest, ServiceChallengeRequest,
@@ -640,20 +640,21 @@ mod serde_tests {
     );
     assert_eq!(
       GetOrderbook::new("SOL")
-        .with_depth(20)
+        .with_include_splines(true)
+        .with_bypass_execution_band(false)
         .encode(&codec)
         .unwrap()
         .path_and_query(),
-      "/v1/view/orderbook/SOL?depth=20"
+      "/v1/view/orderbook/SOL?include_splines=true&bypass_execution_band=false"
     );
     assert_eq!(
       GetCandlesV2::new("SOL", CandleTimeframe::M5)
-        .with_from(TimestampSec::new(1_700_000_000))
+        .with_from(TimestampMs::new(1_700_000_000_000))
         .with_limit(100)
         .encode(&codec)
         .unwrap()
         .path_and_query(),
-      "/v1/candles_v2/SOL?timeframe=5m&from=1700000000&limit=100"
+      "/v1/candles_v2/SOL?timeframe=5m&from=1700000000000&limit=100"
     );
     assert_eq!(
       GetFundingOverview::new("SOL")
@@ -893,7 +894,7 @@ mod serde_tests {
     let ok_delta = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"101","slot":501,"slotIndex":1,"market":"SOL","bids":[[180.5,12.0]],"asks":[[181.0,5.0]]}"#,
+        br#"{"channel":"exchange","messageType":"delta","version":1,"sequenceNumber":"101","slot":501,"slotIndex":1,"ops":[]}"#,
         1_250,
       )
       .unwrap();
@@ -903,7 +904,7 @@ mod serde_tests {
     let gap_events = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"105","slot":505,"slotIndex":0}"#,
+        br#"{"channel":"exchange","messageType":"delta","version":1,"sequenceNumber":"105","slot":505,"slotIndex":0,"ops":[]}"#,
         1_300,
       )
       .unwrap();
@@ -915,7 +916,7 @@ mod serde_tests {
     let resub_frames = session.drain_outbound();
     assert_eq!(resub_frames.len(), 2);
 
-    // L2BookState snapshot + WS update + delta + top levels.
+    // L2BookState snapshot + WS update + top levels.
     let mut book = L2BookState::new("SOL");
     let snap: OrderbookSnapshot = crate::http::JsonCodec::decode_slice(
       &codec,
@@ -944,7 +945,7 @@ mod serde_tests {
     let l2_events = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"l2Book","symbol":"SOL","timestamp":1790000000,"slot":502,"slotIndex":1,"bids":[[180.2,15.0]],"asks":[[180.4,6.0]]}"#,
+        br#"{"channel":"l2Book","coin":"SOL","timestamp":1790000000,"slot":502,"slotIndex":1,"bids":[[180.2,15.0]],"asks":[[180.4,6.0]]}"#,
         1_400,
       )
       .unwrap();
@@ -960,17 +961,6 @@ mod serde_tests {
     assert_eq!(
       book.last_timestamp(),
       Some(TimestampSec::new(1_790_000_000))
-    );
-
-    let WsEvent::Message(delta_msg) = &ok_delta[0] else {
-      panic!("expected exchange delta message");
-    };
-    let ex = delta_msg.try_unwrap_exchange_ref().unwrap();
-    let delta = ex.try_unwrap_delta_ref().unwrap();
-    assert!(book.apply_exchange_delta(delta.as_ref()));
-    assert_eq!(
-      book.best_bid().unwrap().price(),
-      Decimal::from_str("180.5").unwrap()
     );
     book.clear();
     assert_eq!(book.bid_levels(), 0);
@@ -1160,11 +1150,17 @@ mod serde_tests {
     );
 
     // Exchange REST operations.
-    let snap_json = br#"{"slot":100,"status":{"active":true,"runningState":"active","gated":false,"withdrawalsAvailable":true},"markets":[]}"#;
-    let keys_json = br#"{"globalConfiguration":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","canonicalMint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","globalVault":"PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A","perpAssetMap":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","globalTraderIndex":[],"activeTraderBuffer":[],"withdrawQueue":"EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy"}"#;
-    let market_json = br#"{"symbol":"SOL","assetId":1,"marketPubkey":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","status":"active","tickSize":0.01,"baseLotsDecimals":2}"#;
-    let cal_json = br#"{"id":"us_equities","currentSession":"regular","isOpen":true}"#;
-    let trans_json = br#"{"nextSession":"afterHours","transitionAt":1797014400}"#;
+    let auth_set_json = r#"{"rootAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","riskAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","marketAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","oracleAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ"}"#;
+    let keys_json_str = format!(
+      r#"{{"globalConfig":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","currentAuthorities":{auth_set_json},"pendingAuthorities":{auth_set_json},"canonicalMint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","globalVault":"PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A","perpAssetMap":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","globalTraderIndex":[],"activeTraderBuffer":[],"withdrawQueue":"EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy"}}"#
+    );
+    let view_json_str = format!(r#"{{"keys":{keys_json_str},"markets":[]}}"#);
+    let snap_json_str = format!(
+      r#"{{"version":1,"slot":100,"slotIndex":0,"exchange":{{"programId":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","globalConfig":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","currentAuthorities":{auth_set_json},"canonicalMint":"PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A","usdcMint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","globalVault":"PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A","perpAssetMap":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","globalTraderIndex":[],"activeTraderBuffer":[],"withdrawQueue":"EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy","pendingWithdrawThrottleReplenishment":"0","exchangeStatusBits":131,"exchangeStatusFeatures":["initialized","active"],"runningState":"active","active":true,"gated":false,"withdrawalsAvailable":true}},"markets":[],"spotCollaterals":[]}}"#
+    );
+    let market_json = br#"{"symbol":"SOL","assetId":0,"marketStatus":"active","marketPubkey":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","splinePubkey":"RiSeVw3ZjNfsaXPRb4mgaqYaEEt41pNNJoDvVh7pgQj","tickSize":100,"baseLotsDecimals":2,"takerFee":0.00035,"makerFee":0.00005,"leverageTiers":[],"riskFactors":{"maintenance":50.0,"backstop":20.0,"highRisk":10.0,"upnl":100.0,"upnlForWithdrawals":70.0,"cancelOrder":75.0},"fundingIntervalSeconds":3600,"fundingPeriodSeconds":28800,"maxFundingRatePerInterval":1305,"openInterestCapBaseLots":"1000","maxLiquidationSizeBaseLots":"100","isolatedOnly":false}"#;
+    let cal_json = br#"{"market":"us_equities","loadedAt":"2026-12-25T14:56:37Z","rawJson":"{}"}"#;
+    let trans_json = br#"{"market":"us_equities","loadedAt":"2026-12-25T14:56:37Z","utcNextTransition":"2026-12-27T23:00:00Z","nextMarketState":"open","currentState":"afterHours"}"#;
 
     assert_eq!(
       GetExchangeView.encode(&codec).unwrap().path_and_query(),
@@ -1172,10 +1168,11 @@ mod serde_tests {
     );
     assert_eq!(
       GetExchangeView
-        .decode(&codec, 200, snap_json)
+        .decode(&codec, 200, view_json_str.as_bytes())
         .unwrap()
-        .slot(),
-      SlotU64::new(100)
+        .keys()
+        .canonical_mint(),
+      ProgramIds::CANONICAL_USDC_MINT
     );
     assert_eq!(
       GetExchangeSnapshot.encode(&codec).unwrap().path_and_query(),
@@ -1183,14 +1180,14 @@ mod serde_tests {
     );
     assert_eq!(
       GetExchangeSnapshot
-        .decode(&codec, 200, snap_json)
+        .decode(&codec, 200, snap_json_str.as_bytes())
         .unwrap()
         .slot(),
       SlotU64::new(100)
     );
     assert_eq!(
       GetExchangeKeys
-        .decode(&codec, 200, keys_json)
+        .decode(&codec, 200, keys_json_str.as_bytes())
         .unwrap()
         .canonical_mint(),
       ProgramIds::CANONICAL_USDC_MINT
@@ -1200,6 +1197,7 @@ mod serde_tests {
         .decode(&codec, 200, br#"{"slot":"100","assets":[]}"#)
         .unwrap()
         .slot()
+        .unwrap()
         .get(),
       100
     );
@@ -1211,11 +1209,12 @@ mod serde_tests {
         .path_and_query(),
       "/v1/market/commodity-calendar"
     );
-    assert!(
+    assert_eq!(
       GetCommodityCalendar
         .decode(&codec, 200, cal_json)
         .unwrap()
-        .is_open()
+        .market(),
+      Some("us_equities")
     );
     assert_eq!(
       GetNextCommodityTransition
@@ -1228,8 +1227,8 @@ mod serde_tests {
       GetNextCommodityTransition
         .decode(&codec, 200, trans_json)
         .unwrap()
-        .transition_at(),
-      TimestampSec::new(1_797_014_400)
+        .utc_next_transition(),
+      Some("2026-12-27T23:00:00Z")
     );
 
     assert!(
@@ -1245,11 +1244,12 @@ mod serde_tests {
         .symbol(),
       "SOL"
     );
-    assert!(
+    assert_eq!(
       GetMarketCalendar::new("NVDA")
         .decode(&codec, 200, cal_json)
         .unwrap()
-        .is_open()
+        .loaded_at(),
+      "2026-12-25T14:56:37Z"
     );
     let next_cal = GetNextMarketCalendarTransition::new("NVDA");
     assert_eq!(
@@ -1260,20 +1260,23 @@ mod serde_tests {
       next_cal
         .decode(&codec, 200, trans_json)
         .unwrap()
-        .transition_at(),
-      TimestampSec::new(1_797_014_400)
+        .utc_next_transition(),
+      Some("2026-12-27T23:00:00Z")
     );
     let cal_by_id = GetMarketCalendarById::new("us_equities");
     assert_eq!(
       cal_by_id.encode(&codec).unwrap().path_and_query(),
       "/v1/market-calendar/us_equities"
     );
-    assert!(cal_by_id.decode(&codec, 200, cal_json).unwrap().is_open());
+    assert_eq!(
+      cal_by_id.decode(&codec, 200, cal_json).unwrap().loaded_at(),
+      "2026-12-25T14:56:37Z"
+    );
 
     // Market REST operations.
-    let stats_json =
-      br#"{"symbol":"SOL","mark_price":180.0,"index_price":179.9,"timestamp_ms":"1797011106000"}"#;
-    let stats_arr_json = br#"[{"symbol":"SOL","mark_price":180.0,"index_price":179.9,"timestamp_ms":"1797011106000"}]"#;
+    let stats_json = br#"{"symbol":"SOL","timestamp_ms":"1797011106000","mark_price":180.0,"oracle_price":179.9,"prev_day_mark_price":175.0,"open_interest":1000.0,"day_volume_usd":50000.0,"day_volume_base":280.0,"current_funding_rate":0.001,"eight_hour_funding_rate":0.008,"annualized_funding_rate":8.76}"#;
+    let stats_list_json = br#"{"markets":[{"symbol":"SOL","timestamp_ms":"1797011106000","mark_price":180.0,"oracle_price":179.9,"prev_day_mark_price":175.0,"open_interest":1000.0,"day_volume_usd":50000.0,"day_volume_base":280.0,"current_funding_rate":0.001,"eight_hour_funding_rate":0.008,"annualized_funding_rate":8.76}]}"#;
+    let stats_hist_json = br#"{"market_id":1,"symbol":"SOL","timeframe":null,"stats":[{"open_interest":1000.0,"total_maker_fees":10.0,"total_taker_fees":20.0,"mark_price":180.0,"spot_price":179.9,"timestamp":"2026-12-25T14:00:00Z","slot":100}]}"#;
     let ob_op = GetOrderbook::new("SOL");
     assert_eq!(
       ob_op.encode(&codec).unwrap().path_and_query(),
@@ -1299,8 +1302,9 @@ mod serde_tests {
     );
     assert_eq!(
       ListMarketsStatsLatest
-        .decode(&codec, 200, stats_arr_json)
+        .decode(&codec, 200, stats_list_json)
         .unwrap()
+        .markets()
         .len(),
       1
     );
@@ -1310,7 +1314,10 @@ mod serde_tests {
       "/v1/market/SOL/stats"
     );
     assert_eq!(
-      mstats.decode(&codec, 200, stats_json).unwrap().symbol(),
+      mstats
+        .decode(&codec, 200, stats_hist_json)
+        .unwrap()
+        .symbol(),
       "SOL"
     );
     assert_eq!(
@@ -1330,28 +1337,33 @@ mod serde_tests {
         .decode(
           &codec,
           200,
-          br#"{"symbol":"SOL","markPrice":180.0,"timestamp":1797011100}"#
+          br#"{"slot":100,"slotIndex":1,"symbol":"SOL","markPrice":{"price":180.0,"slot":100}}"#
         )
         .unwrap()
         .symbol(),
       "SOL"
     );
     let ph_op = GetPriceHistory::new("SOL")
-      .with_start_ms(TimestampMs::new(1_000))
-      .with_end_ms(TimestampMs::new(2_000))
-      .with_limit(50);
-    assert_eq!(
-      ph_op.encode(&codec).unwrap().path_and_query(),
-      "/v1/prices/SOL/history?start=1000&end=2000&limit=50"
+      .with_start_time(Utf8Bytes::from_static("2026-12-25T13:00:00Z"))
+      .with_end_time(Utf8Bytes::from_static("2026-12-25T14:00:00Z"))
+      .with_limit(50)
+      .with_timeframe(CandleTimeframe::M5);
+    assert!(
+      ph_op
+        .encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .starts_with("/v1/prices/SOL/history?start_time=")
     );
     assert_eq!(
       ph_op
         .decode(
           &codec,
           200,
-          br#"[{"timestamp":1797011100000,"markPrice":180.0}]"#
+          br#"{"market_id":1,"symbol":"SOL","prices":[{"timestamp":"2026-12-25T14:00:00Z","mark_price":180.0,"sequence_number":1}]}"#
         )
         .unwrap()
+        .prices()
         .len(),
       1
     );
@@ -1360,34 +1372,35 @@ mod serde_tests {
       fills_op.encode(&codec).unwrap().path_and_query(),
       "/v1/trades/SOL/fills?limit=25"
     );
+    let fills_json = format!(
+      r#"{{"data":[{{"marketSymbol":"SOL","baseQty":"1.0","quoteQty":"180.0","price":"180.0","timestamp":"2026-12-25T14:00:00Z","transactionSignature":{sig_json},"instructionType":"PlaceMarketOrder"}}],"hasMore":false}}"#
+    );
     assert_eq!(
       fills_op
-        .decode(
-          &codec,
-          200,
-          br#"[{"symbol":"SOL","side":"bid","price":180.0,"size":1.0,"slot":100}]"#
-        )
+        .decode(&codec, 200, fills_json.as_bytes())
         .unwrap()
+        .data()
         .len(),
       1
     );
     let candles_op = GetCandles::new("SOL", CandleTimeframe::H1)
-      .with_from(TimestampSec::new(1_000))
-      .with_to(TimestampSec::new(2_000))
+      .with_start_time(TimestampMs::new(1_000))
+      .with_end_time(TimestampMs::new(2_000))
       .with_limit(50);
     assert_eq!(
       candles_op.encode(&codec).unwrap().path_and_query(),
-      "/v1/candles/SOL?timeframe=1h&from=1000&to=2000&limit=50"
+      "/v1/candles/SOL?timeframe=1h&startTime=1000&endTime=2000&limit=50"
     );
-    let candle_json = br#"[{"timestamp":1797011100,"open":179.0,"high":180.0,"low":178.5,"close":179.5,"volume":50.0}]"#;
+    let candle_json =
+      br#"[{"time":1797011100000,"open":179.0,"high":180.0,"low":178.5,"close":179.5,"volume":50.0}]"#;
     assert_eq!(
       candles_op.decode(&codec, 200, candle_json).unwrap().len(),
       1
     );
 
     let candles_v2_op = GetCandlesV2::new("SOL", CandleTimeframe::M5)
-      .with_from(TimestampSec::new(1_000))
-      .with_to(TimestampSec::new(2_000))
+      .with_from(TimestampMs::new(1_000))
+      .with_to(TimestampMs::new(2_000))
       .with_limit(50);
     assert_eq!(
       candles_v2_op.encode(&codec).unwrap().path_and_query(),
@@ -1395,52 +1408,72 @@ mod serde_tests {
     );
     assert_eq!(
       candles_v2_op
-        .decode(&codec, 200, candle_json)
+        .decode(
+          &codec,
+          200,
+          br#"{"symbol":"SOL","timeframe":"5m","from":1000,"to":2000,"bars":[{"time":1797011100000,"open":179.0,"high":180.0,"low":178.5,"close":179.5}],"page":{"hasMore":false,"nextCursor":null}}"#
+        )
         .unwrap()
+        .bars()
         .len(),
       1
     );
 
+    let lfo = ListFundingOverview::new().with_per_market_limit(5);
     assert_eq!(
-      ListFundingOverview.encode(&codec).unwrap().path_and_query(),
-      "/v1/funding/overview"
+      lfo.encode(&codec).unwrap().path_and_query(),
+      "/v1/funding/overview?perMarketLimit=5"
     );
     assert_eq!(
-      ListFundingOverview
-        .decode(&codec, 200, br#"[{"symbol":"SOL","fundingRate":0.0001}]"#)
+      lfo
+        .decode(
+          &codec,
+          200,
+          br#"{"series":[{"marketId":1,"symbol":"SOL","points":[]}]}"#
+        )
         .unwrap()
+        .series()
         .len(),
       1
     );
     assert_eq!(
       GetFundingOverview::new("SOL")
-        .decode(&codec, 200, br#"{"symbol":"SOL","fundingRate":0.0001}"#)
+        .decode(&codec, 200, br#"{"marketId":1,"symbol":"SOL","points":[]}"#)
         .unwrap()
         .symbol(),
       "SOL"
     );
     let fr_op = GetFundingRates::new("SOL")
-      .with_start(TimestampSec::new(1_000))
-      .with_end(TimestampSec::new(2_000))
+      .with_start_time(TimestampMs::new(1_000))
+      .with_end_time(TimestampMs::new(2_000))
       .with_limit(50);
     assert_eq!(
       fr_op.encode(&codec).unwrap().path_and_query(),
-      "/v1/funding/SOL/rates?start=1000&end=2000&limit=50"
+      "/v1/funding/SOL/rates?startTime=1000&endTime=2000&limit=50"
     );
     assert_eq!(
       fr_op
         .decode(
           &codec,
           200,
-          br#"[{"symbol":"SOL","fundingRate":0.0001,"timestamp":1797010800}]"#
+          br#"{"marketId":1,"symbol":"SOL","rates":[{"timestamp":1797010800,"fundingRatePercentage":"0.001"}]}"#
         )
         .unwrap()
+        .rates()
         .len(),
       1
     );
 
     // Trader REST operations.
-    let trader_state_json = br#"{"authority":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","traderPubkey":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","traderPdaIndex":0,"equity":1000,"collateralBalance":1000,"freeCollateral":900}"#;
+    let caps_view = r#"{"placeLimitOrder":{"immediate":true},"placeMarketOrder":{"immediate":true},"riskIncreasingTrade":{"immediate":true},"riskReducingTrade":{"immediate":true},"depositCollateral":{"immediate":true},"withdrawCollateral":{"immediate":true}}"#;
+    let ui_zero = r#"{"value":"0","decimals":6,"ui":0.0}"#;
+    let trader_view_json = format!(
+      r#"{{"flags":63,"state":"active","capabilities":{caps_view},"slot":100,"slotIndex":0,"traderKey":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","traderPdaIndex":0,"traderSubaccountIndex":0,"authority":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","collateralBalance":{ui_zero},"effectiveCollateral":{ui_zero},"effectiveCollateralForWithdrawals":{ui_zero},"unrealizedPnl":{ui_zero},"discountedUnrealizedPnl":{ui_zero},"unsettledFundingOwed":{ui_zero},"accumulatedFunding":{ui_zero},"portfolioValue":{ui_zero},"maintenanceMargin":{ui_zero},"cancelMargin":{ui_zero},"initialMargin":{ui_zero},"initialMarginForWithdrawals":{ui_zero},"riskState":"healthy","riskTier":"safe","makerFeeOverrideMultiplier":1.0,"takerFeeOverrideMultiplier":1.0,"maxPositions":16,"lastDepositSlot":100,"isInActiveTraders":false}}"#
+    );
+    let trader_state_resp_json = format!(
+      r#"{{"authority":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","traderPdaIndex":0,"slot":100,"slotIndex":0,"snapshot":{{"version":1,"capabilities":{{"flags":63,"state":"active","capabilities":{caps_view}}},"makerFeeOverrideMultiplier":1.0,"takerFeeOverrideMultiplier":1.0,"subaccounts":[]}}}}"#
+    );
+
     let tv = GetTraderView::new(pk);
     assert!(
       tv.encode(&codec)
@@ -1449,33 +1482,36 @@ mod serde_tests {
         .starts_with("/v1/view/trader/")
     );
     assert_eq!(
-      tv.decode(&codec, 200, trader_state_json)
+      tv.decode(&codec, 200, trader_view_json.as_bytes())
         .unwrap()
         .authority(),
       pk
     );
 
-    let tc = GetTraderCapabilities::new(pk);
-    assert!(
-      tc.encode(&codec)
+    assert_eq!(
+      GetTraderCapabilities
+        .encode(&codec)
         .unwrap()
-        .path_and_query()
-        .starts_with("/v1/view/trader-capabilities?authority=")
+        .path_and_query(),
+      "/v1/view/trader-capabilities"
     );
-    assert!(
-      tc.decode(
-        &codec,
-        200,
-        br#"{"authority":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","registered":true,"canTrade":true,"canWithdraw":true}"#,
-      )
-      .unwrap()
-      .registered()
+    assert_eq!(
+      GetTraderCapabilities
+        .decode(
+          &codec,
+          200,
+          br#"{"capabilities":[{"key":"placeLimitOrder","displayName":"Place Limit","description":"Places limit orders"}]}"#,
+        )
+        .unwrap()
+        .capabilities()
+        .len(),
+      1
     );
 
     let ts = GetTraderState::new(pk);
     assert!(!ts.encode(&codec).unwrap().path_and_query().contains('?'));
     assert_eq!(
-      ts.decode(&codec, 200, trader_state_json)
+      ts.decode(&codec, 200, trader_state_resp_json.as_bytes())
         .unwrap()
         .authority(),
       pk
@@ -1489,19 +1525,30 @@ mod serde_tests {
         .path_and_query()
         .ends_with("/twap?traderPdaIndex=1")
     );
-    assert!(twap.decode(&codec, 200, b"[]").unwrap().is_empty());
+    assert!(
+      twap
+        .decode(
+          &codec,
+          200,
+          br#"{"authority":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","traderPdaIndex":1,"slot":100,"accounts":[]}"#,
+        )
+        .unwrap()
+        .accounts()
+        .is_empty()
+    );
 
     assert!(
-      ListUserPositions::new(pk)
+      ListUserPositions::new(pk, TraderPdaIndex::new(0))
         .encode(&codec)
         .unwrap()
         .path_and_query()
-        .ends_with("/positions")
+        .ends_with("/positions?traderPdaIndex=0")
     );
     assert!(
-      ListUserPositions::new(pk)
-        .decode(&codec, 200, b"[]")
+      ListUserPositions::new(pk, TraderPdaIndex::new(0))
+        .decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
         .unwrap()
+        .data()
         .is_empty()
     );
     assert!(
@@ -1516,34 +1563,34 @@ mod serde_tests {
         .decode(
           &codec,
           200,
-          br#"{"realizedPnl":10,"unrealizedPnl":5,"totalPnl":15}"#
+          br#"[{"timestamp":100,"startTime":90,"endTime":100,"cumulativePnl":15,"unrealizedPnl":5,"cumulativeFundingPayment":0,"cumulativeTakerFee":0,"cumulativeMakerFee":0}]"#
         )
-        .unwrap()
-        .total_pnl(),
+        .unwrap()[0]
+        .cumulative_pnl(),
       Decimal::from(15_u32)
     );
     assert!(
-      GetTraderMarketPnl::new(pk)
+      GetTraderMarketPnl::new(pk, PnlResolution::H1)
         .encode(&codec)
         .unwrap()
         .path_and_query()
-        .ends_with("/pnl/markets")
+        .ends_with("/pnl/markets?resolution=1h")
     );
     assert!(
-      GetTraderMarketPnl::new(pk)
+      GetTraderMarketPnl::new(pk, PnlResolution::H1)
         .decode(&codec, 200, b"[]")
         .unwrap()
         .is_empty()
     );
     assert!(
-      GetTraderPortfolioValues::new(pk)
+      GetTraderPortfolioValues::new(pk, PnlResolution::H1)
         .encode(&codec)
         .unwrap()
         .path_and_query()
-        .ends_with("/portfolio-values")
+        .ends_with("/portfolio-values?resolution=1h")
     );
     assert!(
-      GetTraderPortfolioValues::new(pk)
+      GetTraderPortfolioValues::new(pk, PnlResolution::H1)
         .decode(&codec, 200, b"[]")
         .unwrap()
         .is_empty()
@@ -1560,11 +1607,11 @@ mod serde_tests {
         .decode(
           &codec,
           200,
-          br#"{"totalDeposits":100,"totalWithdrawals":20,"netDeposits":80}"#
+          br#"{"totalDeposited":100,"totalWithdrawn":20,"assets":[]}"#
         )
         .unwrap()
-        .net_deposits(),
-      Decimal::from(80_u32)
+        .total_deposited(),
+      Decimal::from(100_u32)
     );
     assert!(
       GetUserLiquidationHistory::new(pk)
@@ -1575,8 +1622,9 @@ mod serde_tests {
     );
     assert!(
       GetUserLiquidationHistory::new(pk)
-        .decode(&codec, 200, b"[]")
+        .decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
         .unwrap()
+        .data()
         .is_empty()
     );
     assert!(
@@ -1588,8 +1636,9 @@ mod serde_tests {
     );
     assert!(
       GetTraderFundingHistory::new(pk)
-        .decode(&codec, 200, b"[]")
+        .decode(&codec, 200, br#"{"events":[],"hasMore":false}"#)
         .unwrap()
+        .events()
         .is_empty()
     );
     assert!(
@@ -1601,34 +1650,37 @@ mod serde_tests {
     );
     assert!(
       GetUserFundingHourly::new(pk)
-        .decode(&codec, 200, b"[]")
+        .decode(&codec, 200, br#"{"events":[],"hasMore":false}"#)
         .unwrap()
+        .events()
         .is_empty()
     );
     assert!(
-      GetTraderCollateralHistoryV2::new(pk)
+      GetTraderCollateralHistoryV2::new(pk, 10)
         .encode(&codec)
         .unwrap()
         .path_and_query()
-        .ends_with("/collateral-history-v2")
+        .ends_with("/collateral-history-v2?limit=10")
     );
     assert!(
-      GetTraderCollateralHistoryV2::new(pk)
-        .decode(&codec, 200, b"[]")
+      GetTraderCollateralHistoryV2::new(pk, 10)
+        .decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
         .unwrap()
+        .data()
         .is_empty()
     );
     assert!(
-      GetUserTradesV2::new(pk)
+      GetUserTradesV2::new(pk, TraderPdaIndex::new(0))
         .encode(&codec)
         .unwrap()
         .path_and_query()
-        .ends_with("/trades_v2")
+        .ends_with("/trades_v2?trader_pda_index=0")
     );
     assert!(
-      GetUserTradesV2::new(pk)
-        .decode(&codec, 200, b"[]")
+      GetUserTradesV2::new(pk, TraderPdaIndex::new(0))
+        .decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
         .unwrap()
+        .data()
         .is_empty()
     );
     assert!(
@@ -1640,40 +1692,37 @@ mod serde_tests {
     );
     assert!(
       GetTraderTradesV2::new(pk)
-        .decode(&codec, 200, b"[]")
+        .decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
         .unwrap()
+        .data()
         .is_empty()
     );
 
-    let uo = GetUserOrdersV2::new(pk)
-      .with_cursor(Utf8Bytes::from_static("c1"))
-      .with_limit(10);
+    let uo = GetUserOrdersV2::new(pk, 10).with_cursor(Utf8Bytes::from_static("c1"));
     assert!(
       uo.encode(&codec)
         .unwrap()
         .path_and_query()
-        .ends_with("/orders_v2?cursor=c1&limit=10")
+        .ends_with("/orders_v2?limit=10&cursor=c1")
     );
     assert!(
-      uo.decode(&codec, 200, br#"{"orders":[]}"#)
+      uo.decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
         .unwrap()
-        .orders()
+        .data()
         .is_empty()
     );
 
-    let to = GetTraderOrdersV2::new(pk)
-      .with_cursor(Utf8Bytes::from_static("c2"))
-      .with_limit(20);
+    let to = GetTraderOrdersV2::new(pk, 20).with_cursor(Utf8Bytes::from_static("c2"));
     assert!(
       to.encode(&codec)
         .unwrap()
         .path_and_query()
-        .ends_with("/orders_v2?cursor=c2&limit=20")
+        .ends_with("/orders_v2?limit=20&cursor=c2")
     );
     assert!(
-      to.decode(&codec, 200, br#"{"orders":[]}"#)
+      to.decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
         .unwrap()
-        .orders()
+        .data()
         .is_empty()
     );
 
@@ -1682,30 +1731,55 @@ mod serde_tests {
         .decode(
           &codec,
           200,
-          br#"{"symbol":"SOL","side":"long","size":10,"entryPrice":170}"#
+          br#"{"positionId":"pos-1","userPubkey":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","traderPdaIndex":0,"subaccountIndex":0,"marketSymbol":"SOL","side":"long","status":"open","openedAt":"2026-12-25T15:00:00Z","openKey":{"slot":100,"slotIndex":1,"eventIndex":0},"entrySize":"10","avgEntryPrice":"170","exitSize":"0","peakSize":"10","realizedPnl":"0","fundingPayment":"0","fees":"0","netPnl":"0","complete":true}"#
         )
         .unwrap()
-        .symbol(),
+        .market_symbol(),
       "SOL"
     );
-    let pe = GetPositionEvents::new("pos-1");
-    assert_eq!(
-      pe.encode(&codec).unwrap().path_and_query(),
-      "/positions/pos-1/events"
+    let pe = GetPositionEvents::new(pk, "pos-1", TraderPdaIndex::new(0));
+    assert!(
+      pe.encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/positions/pos-1/events?traderPdaIndex=0")
     );
-    assert!(pe.decode(&codec, 200, b"[]").unwrap().is_empty());
-    let pt = GetPositionTrades::new("pos-1");
-    assert_eq!(
-      pt.encode(&codec).unwrap().path_and_query(),
-      "/positions/pos-1/trades"
+    assert!(
+      pe.decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
+        .unwrap()
+        .data()
+        .is_empty()
     );
-    assert!(pt.decode(&codec, 200, b"[]").unwrap().is_empty());
-    let ps = GetPositionSeries::new("pos-1");
-    assert_eq!(
-      ps.encode(&codec).unwrap().path_and_query(),
-      "/positions/pos-1/series"
+    let pt = GetPositionTrades::new(pk, "pos-1", TraderPdaIndex::new(0));
+    assert!(
+      pt.encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/positions/pos-1/trades?traderPdaIndex=0")
     );
-    assert!(ps.decode(&codec, 200, b"[]").unwrap().is_empty());
+    assert!(
+      pt.decode(&codec, 200, br#"{"data":[],"hasMore":false}"#)
+        .unwrap()
+        .data()
+        .is_empty()
+    );
+    let ps = GetPositionSeries::new(pk, "pos-1", TraderPdaIndex::new(0));
+    assert!(
+      ps.encode(&codec)
+        .unwrap()
+        .path_and_query()
+        .ends_with("/positions/pos-1/series?traderPdaIndex=0")
+    );
+    assert!(
+      ps.decode(
+        &codec,
+        200,
+        br#"{"positionId":"pos-1","resolution":"1h","points":[]}"#
+      )
+      .unwrap()
+      .points()
+      .is_empty()
+    );
 
     assert!(
       ListNotifications::new(pk)
@@ -1934,24 +2008,28 @@ mod serde_tests {
         .decode(
           &codec,
           200,
-          br#"{"wallet":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","invited":true}"#,
+          br#"{"whitelisted":true,"whitelisted_at":null,"invite_code_used":null}"#,
         )
         .unwrap()
-        .invited()
+        .whitelisted()
     );
-    let ref_perm = GetReferralActivationPermission::new(pk);
-    assert!(
-      ref_perm
+    assert_eq!(
+      GetReferralActivationPermission
         .encode(&codec)
         .unwrap()
-        .path_and_query()
-        .starts_with("/v1/referral/activation-permission?wallet=")
+        .path_and_query(),
+      "/v1/referral/activation-permission"
     );
-    assert!(
-      ref_perm
-        .decode(&codec, 200, br#"{"allowed":true}"#)
+    assert_eq!(
+      GetReferralActivationPermission
+        .decode(
+          &codec,
+          200,
+          br#"{"trader_onboarder":"GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS","risk_authority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","permission_account":"EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy"}"#,
+        )
         .unwrap()
-        .allowed()
+        .trader_onboarder(),
+      pk
     );
 
     // Solana JSON-RPC validation error & decode paths.
@@ -2054,35 +2132,35 @@ mod serde_tests {
       .unwrap();
     assert!(!book.apply_rest_snapshot(&btc_snap));
 
-    // Orderbook WS frame: wrong symbol, valid with slotIndex+timestamp, stale slot, newer without optional fields.
+    // Orderbook WS frame: wrong symbol, valid with slot+slotIndex, stale slot, newer without slotIndex.
     let btc_ob: WsOrderbookMessage = codec
-      .decode_slice(br#"{"symbol":"BTC","slot":500,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#)
+      .decode_slice(
+        br#"{"symbol":"BTC","orderbook":{"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]},"slot":500}"#,
+      )
       .unwrap();
     assert!(!book.apply_orderbook(&btc_ob));
 
     let sol_ob1: WsOrderbookMessage = codec
       .decode_slice(
-        br#"{"symbol":"SOL","slot":500,"slotIndex":2,"timestamp":1797011100,"bids":[[180.0,5.0]],"asks":[[181.0,3.0]]}"#,
+        br#"{"symbol":"SOL","orderbook":{"bids":[[180.0,5.0]],"asks":[[181.0,3.0]],"mid":180.5},"slot":500,"slotIndex":2}"#,
       )
       .unwrap();
     assert!(book.apply_orderbook(&sol_ob1));
     assert!(book.has_snapshot());
     assert_eq!(book.last_slot(), SlotU64::new(500));
     assert_eq!(book.last_slot_index(), 2);
-    assert_eq!(
-      book.last_timestamp(),
-      Some(TimestampSec::new(1_797_011_100))
-    );
 
     let sol_ob_stale: WsOrderbookMessage = codec
       .decode_slice(
-        br#"{"symbol":"SOL","slot":500,"slotIndex":1,"bids":[[170.0,1.0]],"asks":[[171.0,1.0]]}"#,
+        br#"{"symbol":"SOL","orderbook":{"bids":[[170.0,1.0]],"asks":[[171.0,1.0]]},"slot":500,"slotIndex":1}"#,
       )
       .unwrap();
     assert!(!book.apply_orderbook(&sol_ob_stale));
 
     let sol_ob2: WsOrderbookMessage = codec
-      .decode_slice(br#"{"symbol":"SOL","slot":501,"bids":[[180.5,4.0]],"asks":[[181.5,2.0]]}"#)
+      .decode_slice(
+        br#"{"symbol":"SOL","orderbook":{"bids":[[180.5,4.0]],"asks":[[181.5,2.0]]},"slot":501}"#,
+      )
       .unwrap();
     assert!(book.apply_orderbook(&sol_ob2));
     assert_eq!(book.last_slot(), SlotU64::new(501));
@@ -2093,7 +2171,7 @@ mod serde_tests {
     let btc_l2_ev = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"l2Book","symbol":"BTC","timestamp":1797011100,"slot":600,"slotIndex":0,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#,
+        br#"{"channel":"l2Book","coin":"BTC","timestamp":1797011100,"slot":600,"slotIndex":0,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#,
         1_000,
       )
       .unwrap();
@@ -2105,7 +2183,7 @@ mod serde_tests {
     let stale_l2_ev = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"l2Book","symbol":"SOL","timestamp":1797011100,"slot":499,"slotIndex":0,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#,
+        br#"{"channel":"l2Book","coin":"SOL","timestamp":1797011100,"slot":499,"slotIndex":0,"bids":[[100.0,1.0]],"asks":[[101.0,1.0]]}"#,
         1_050,
       )
       .unwrap();
@@ -2114,54 +2192,25 @@ mod serde_tests {
     };
     assert!(!book.apply_l2_book(stale_l2_msg.try_unwrap_l2_book_ref().unwrap().as_ref()));
 
-    // Exchange delta with market: None and wrong market symbol -> false.
-    let no_mkt_ev = session
+    // Exchange sequence tracking when exchange is not in desired subscriptions -> no outbound on gap.
+    let _ = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"1","slot":502,"slotIndex":0}"#,
+        br#"{"channel":"exchange","messageType":"delta","version":1,"sequenceNumber":"1","slot":502,"slotIndex":0,"ops":[]}"#,
         1_100,
       )
       .unwrap();
-    let WsEvent::Message(no_mkt_msg) = &no_mkt_ev[0] else {
-      panic!("expected exchange delta");
-    };
-    assert!(
-      !book.apply_exchange_delta(
-        no_mkt_msg
-          .try_unwrap_exchange_ref()
-          .unwrap()
-          .try_unwrap_delta_ref()
-          .unwrap()
-          .as_ref()
-      )
-    );
-
-    let wrong_mkt_ev = session
+    let _ = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"2","slot":503,"slotIndex":0,"market":"BTC"}"#,
+        br#"{"channel":"exchange","messageType":"delta","version":1,"sequenceNumber":"2","slot":503,"slotIndex":0,"ops":[]}"#,
         1_150,
       )
       .unwrap();
-    let WsEvent::Message(wrong_mkt_msg) = &wrong_mkt_ev[0] else {
-      panic!("expected exchange delta");
-    };
-    assert!(
-      !book.apply_exchange_delta(
-        wrong_mkt_msg
-          .try_unwrap_exchange_ref()
-          .unwrap()
-          .try_unwrap_delta_ref()
-          .unwrap()
-          .as_ref()
-      )
-    );
-
-    // Gap when auto_resubscribe is true but exchange is NOT in desired subscriptions -> no outbound!
     let gap_no_desired = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"exchange","messageType":"delta","sequenceNumber":"10","slot":510,"slotIndex":0}"#,
+        br#"{"channel":"exchange","messageType":"delta","version":1,"sequenceNumber":"10","slot":510,"slotIndex":0,"ops":[]}"#,
         1_200,
       )
       .unwrap();
@@ -2181,7 +2230,7 @@ mod serde_tests {
     let _ = session
       .on_text_frame(
         &codec,
-        br#"{"channel":"exchange","messageType":"snapshot","snapshot":{"slot":10,"status":{"active":true,"runningState":"active","gated":false,"withdrawalsAvailable":true},"markets":[]},"sequenceNumber":"50","slot":10}"#,
+        br#"{"channel":"exchange","messageType":"snapshot","version":1,"sequenceNumber":"50","slot":10,"slotIndex":0,"reason":"snapshot","exchange":{"programId":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","globalConfig":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","currentAuthorities":{"rootAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","riskAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","marketAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ","oracleAuthority":"2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ"},"canonicalMint":"PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A","usdcMint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","globalVault":"PhUsd11YkbjSaWjFncfAAmatntsjx3MgDR9B6g1ks3A","perpAssetMap":"EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih","globalTraderIndex":[],"activeTraderBuffer":[],"withdrawQueue":"EMBERpYNE6ehWmXymZZS2skiFmCa9V5dp14e1iduM5qy","pendingWithdrawThrottleReplenishment":"0","exchangeStatusBits":131,"exchangeStatusFeatures":["initialized","active"],"runningState":"active","active":true,"gated":false,"withdrawalsAvailable":true},"markets":[],"spotCollaterals":[]}"#,
         2_050,
       )
       .unwrap();

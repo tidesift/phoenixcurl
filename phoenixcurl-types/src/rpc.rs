@@ -502,6 +502,71 @@ const _: () = {
   }
 };
 
+/// Deprecated Solana `status` result object echoed alongside `err` on `getSignatureStatuses`
+/// (`{"Ok": null}` or `{"Err": <TransactionError>}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)))]
+pub enum RpcSignatureStatus {
+  /// Transaction executed without error (`{"Ok": null}`).
+  Ok,
+  /// Transaction failed with an execution error (`{"Err": ...}`).
+  Err(RpcTransactionError),
+}
+
+#[cfg(feature = "serde")]
+const _: () = {
+  use serde::{
+    Deserializer, Serializer,
+    de::{Error as DeError, MapAccess, Visitor},
+    ser::SerializeMap,
+  };
+
+  impl Serialize for RpcSignatureStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+      let mut map = serializer.serialize_map(Some(1))?;
+      match self {
+        Self::Ok => map.serialize_entry("Ok", &())?,
+        Self::Err(err) => map.serialize_entry("Err", err)?,
+      }
+      map.end()
+    }
+  }
+
+  impl<'de> Deserialize<'de> for RpcSignatureStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      struct StatusVisitor;
+
+      impl<'de> Visitor<'de> for StatusVisitor {
+        type Value = RpcSignatureStatus;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+          formatter.write_str(r#"a Solana signature status object `{"Ok":null}` or `{"Err":...}`"#)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+          let Some(key) = map.next_key::<Utf8Bytes>()? else {
+            return Err(A::Error::missing_field("Ok"));
+          };
+          let result = match key.as_str() {
+            "Ok" => {
+              let (): () = map.next_value()?;
+              RpcSignatureStatus::Ok
+            }
+            "Err" => RpcSignatureStatus::Err(map.next_value()?),
+            unknown => return Err(A::Error::unknown_variant(unknown, &["Ok", "Err"])),
+          };
+          if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+            return Err(A::Error::custom("unexpected extra key in signature status"));
+          }
+          Ok(result)
+        }
+      }
+
+      deserializer.deserialize_map(StatusVisitor)
+    }
+  }
+};
+
 /// Single transaction confirmation status entry returned by `getSignatureStatuses`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
@@ -523,6 +588,12 @@ pub struct SignatureStatus {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   err: Option<RpcTransactionError>,
+  /// Legacy Solana execution status object (`{"Ok": null}` or `{"Err": ...}`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  status: Option<RpcSignatureStatus>,
   /// Cluster confirmation commitment level (`processed`, `confirmed`, `finalized`).
   #[cfg_attr(
     feature = "serde",
@@ -548,8 +619,25 @@ impl SignatureStatus {
 pub struct RpcReturnData {
   /// Executing program ID that set the return data.
   program_id: Pubkey,
-  /// Encoded return-data payload (`["<base64>", "base64"]`).
+  /// Encoded return-data payload (`` `["<base64>", "base64"]` ``).
   data: EncodedAccountData,
+}
+
+/// Address lookup table addresses resolved during `simulateTransaction`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, View)]
+#[view(get(const, attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+pub struct RpcLoadedAddresses {
+  /// Writable addresses loaded from lookup tables.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  writable: ThinVec<Pubkey>,
+  /// Read-only addresses loaded from lookup tables.
+  #[view(get(const = false))]
+  #[cfg_attr(feature = "serde", serde(default))]
+  readonly: ThinVec<Pubkey>,
 }
 
 /// Simulation result value returned by `simulateTransaction`.
@@ -572,6 +660,13 @@ pub struct SimulateTransactionResult {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   logs: Option<ThinVec<Utf8Bytes>>,
+  /// Post-simulation snapshots of requested accounts, when configured.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  accounts: Option<ThinVec<Option<AccountInfoResult>>>,
   /// Compute units consumed by the simulated transaction.
   #[cfg_attr(
     feature = "serde",
@@ -584,6 +679,65 @@ pub struct SimulateTransactionResult {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   return_data: Option<RpcReturnData>,
+  /// Optional inner CPI instructions trace, summarized per entry.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  inner_instructions: Option<ThinVec<RpcTransactionError>>,
+  /// Replacement blockhash substituted when `replaceRecentBlockhash` was enabled.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  replacement_blockhash: Option<LatestBlockhash>,
+  /// Total loaded account data bytes read during simulation.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  loaded_accounts_data_size: Option<u64>,
+  /// Lookup-table addresses loaded during simulation.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  loaded_addresses: Option<RpcLoadedAddresses>,
+  /// Estimated transaction fee in lamports, when reported by the validator.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  fee: Option<u64>,
+  /// Account lamport balances before simulation.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pre_balances: Option<ThinVec<u64>>,
+  /// Account lamport balances after simulation.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  post_balances: Option<ThinVec<u64>>,
+  /// SPL token balances before simulation, summarized per entry.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  pre_token_balances: Option<ThinVec<RpcTransactionError>>,
+  /// SPL token balances after simulation, summarized per entry.
+  #[view(get(const = false))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  post_token_balances: Option<ThinVec<RpcTransactionError>>,
 }
 
 impl SimulateTransactionResult {

@@ -483,13 +483,16 @@ mod transport_tests {
       .with_solana_rpc_url("https://rpc.example.com/?api-key=secret-key");
     let async_client = AsyncHttpClient::from_endpoint_options(
       &custom_ep,
-      MockHttp::new(vec![Ok(raw_response(200, b"[]"))]),
+      MockHttp::new(vec![Ok(raw_response(
+        200,
+        br#"{"market_id":1,"symbol":"SOL","prices":[]}"#,
+      ))]),
     )
     .unwrap()
     .with_bearer_token(BearerToken::new("jwt-live-secret").unwrap());
     let history = block_on(async_client.execute(&GetPriceHistory::new("SOL"))).unwrap();
     assert_eq!(history.status(), StatusCode::OK);
-    assert!(history.into_body().is_empty());
+    assert!(history.into_body().prices().is_empty());
 
     let reqs = async_client.transport().take_requests();
     assert_eq!(
